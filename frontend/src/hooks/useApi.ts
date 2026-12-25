@@ -72,7 +72,8 @@ export function useApi<T>(fetcher: Fetcher<T>, options: UseApiOptions = {}): Use
         if (controller.signal.aborted || isAbortError(error)) {
           return;
         }
-        // The request client already logged the failure; just keep state.
+        // toApiError() passes ApiErrors through (request() logged them) and
+        // logs anything unexpected; keep the last good data on screen.
         setState((prev) => ({ data: prev.data, error: toApiError(error), loading: false }));
       }
     },

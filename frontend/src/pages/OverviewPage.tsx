@@ -227,7 +227,7 @@ function LiveEventsCard() {
               aria-hidden="true"
               className={`h-2 w-2 rounded-full ${error ? 'border border-zinc-900' : 'animate-pulse bg-zinc-900'}`}
             />
-            {error ? 'Paused · API unreachable' : 'Streaming'}
+            {!error ? 'Streaming' : error.status === 0 ? 'Paused · API unreachable' : `Paused · API error (${error.status})`}
           </span>
           <Link to="/sessions">Open session replay →</Link>
         </>

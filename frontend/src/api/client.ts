@@ -109,13 +109,42 @@ export function isAbortError(error: unknown): boolean {
   return error instanceof DOMException && error.name === 'AbortError';
 }
 
-/** Normalise anything thrown into an ApiError (used by hooks and pages). */
+/**
+ * Normalise anything thrown into an ApiError (used by hooks and pages).
+ *
+ * request() already logged every ApiError it threw. Anything else reaching
+ * this point is unexpected (a bug in our code, e.g. a TypeError while
+ * handling a response), so it is logged here, once, with its stack.
+ */
 export function toApiError(error: unknown): ApiError {
   if (error instanceof ApiError) {
     return error;
   }
+  logger.error('Unexpected error', error);
   const message = error instanceof Error ? error.message : String(error);
   return new ApiError(0, message);
+}
+
+/**
+ * Endpoints whose last request failed. Several screens poll every few
+ * seconds; when the backend is down we log the failure once per endpoint
+ * and stay quiet until it succeeds again, instead of filling the console.
+ * Keyed by method + path without the query string (after_id changes on
+ * every live-events poll).
+ */
+const failingEndpoints = new Set<string>();
+
+function logFailure(key: string, log: () => void): void {
+  if (!failingEndpoints.has(key)) {
+    failingEndpoints.add(key);
+    log();
+  }
+}
+
+function markSuccess(key: string): void {
+  if (failingEndpoints.delete(key)) {
+    logger.info(`${key} is working again`);
+  }
 }
 
 /**
@@ -126,6 +155,7 @@ export function toApiError(error: unknown): ApiError {
 export async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
   const { method = 'GET', body, query, signal } = options;
   const url = buildUrl(path, query);
+  const endpointKey = `${method} ${API_PREFIX}${path}`;
 
   const headers: Record<string, string> = { Accept: 'application/json' };
   if (body !== undefined) {
@@ -151,7 +181,7 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
       throw error;
     }
     // fetch only rejects on network failure (backend down, proxy error, CORS).
-    logger.error(`Network error on ${method} ${url}`, error);
+    logFailure(endpointKey, () => logger.error(`Network error on ${method} ${url}`, error));
     throw new ApiError(0, 'Cannot reach the AgentShield API. Is the backend running?');
   }
 
@@ -159,11 +189,13 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
   // proxy does not crash JSON.parse.
   const text = await response.text();
   let payload: unknown = null;
+  let isJson = true;
   if (text) {
     try {
       payload = JSON.parse(text);
     } catch {
       payload = text;
+      isJson = false;
     }
   }
 
@@ -175,10 +207,19 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
     if (response.status === 404) {
       logger.warn(`${method} ${url} -> 404`, detail);
     } else {
-      logger.error(`${method} ${url} -> ${response.status}`, detail);
+      logFailure(endpointKey, () => logger.error(`${method} ${url} -> ${response.status}`, detail));
     }
     throw apiError;
   }
 
+  // A 2xx that is not JSON usually means a misrouted proxy (e.g. index.html
+  // served for /api/...). Fail loudly instead of handing a string to code
+  // that expects an object.
+  if (!isJson) {
+    logFailure(endpointKey, () => logger.error(`${method} ${url} returned non-JSON`, text.slice(0, 200)));
+    throw new ApiError(response.status, 'Unexpected non-JSON response');
+  }
+
+  markSuccess(endpointKey);
   return payload as T;
 }

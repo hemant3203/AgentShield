@@ -45,6 +45,7 @@ export function useAction<Args extends unknown[], R>(
       setData(result);
       return result;
     } catch (err) {
+      // ApiErrors were logged by request(); toApiError logs anything else.
       setError(toApiError(err));
       return undefined;
     } finally {

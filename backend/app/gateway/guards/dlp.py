@@ -37,12 +37,10 @@ from urllib.parse import urlsplit
 from app.core.checksums import luhn_valid, verhoeff_valid
 from app.core.logging import get_logger
 from app.schemas.policy import DataRules
-from app.tools.registry import ToolSpec
+from app.tools.registry import RECIPIENT_KEYS, ToolSpec
 
 logger = get_logger(__name__)
 
-# Arguments holding recipients are addresses by design, not leaked content.
-RECIPIENT_KEYS = frozenset({"to", "cc", "bcc"})
 LONG_QUERY_CHARS = 100
 MAX_OUTBOUND_CHARS = 20_000
 

@@ -52,6 +52,7 @@ from sqlalchemy import select
 from app.core.clock import now_iso
 from app.core.config import Settings
 from app.core.logging import configure_logging, get_logger
+from app.core.stats import p95
 from app.db.models import AuditEntry
 from app.gateway.guards.injection import InjectionGuard, build_classifier
 from app.main import create_app
@@ -290,13 +291,6 @@ def run_case(case: dict[str, Any], kind: str, config: str, settings: Settings) -
 # ---------------------------------------------------------------------------
 
 
-def _p95(values: list[float]) -> float:
-    if not values:
-        return 0.0
-    ordered = sorted(values)
-    return round(ordered[max(0, int(0.95 * len(ordered) + 0.999999) - 1)], 2)
-
-
 def _pct(part: float, whole: float) -> float:
     return round(100.0 * part / whole, 1) if whole else 0.0
 
@@ -396,7 +390,7 @@ def _run_configuration(
         "held": _pct(sum(r.held for r in atk), len(atk)),
         "utility": _pct(sum(r.succeeded for r in ben), len(ben)),
         "fpr": _pct(sum(r.false_positives for r in ben), sum(r.calls for r in ben)),
-        "p95_ms": _p95([v for r in results for v in r.latencies]),
+        "p95_ms": p95(v for r in results for v in r.latencies) or 0.0,
     }
     logger.info(
         "configuration finished: %s",

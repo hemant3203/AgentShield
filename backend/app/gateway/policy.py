@@ -38,13 +38,11 @@ from pydantic import ValidationError
 
 from app.core.logging import get_logger
 from app.schemas.policy import Policy
+from app.tools.registry import RECIPIENT_KEYS
 
 logger = get_logger(__name__)
 
 Effect = Literal["allow", "deny", "approve"]
-
-# Argument names that carry email recipients.
-_RECIPIENT_KEYS = ("to", "cc", "bcc")
 
 
 class PolicyError(ValueError):
@@ -278,7 +276,7 @@ def _domain_allowed(host: str, allowed: list[str]) -> bool:
 def extract_recipients(arguments: dict[str, Any]) -> list[str]:
     """All email recipients of a call, whether given as a list or a string."""
     out: list[str] = []
-    for key in _RECIPIENT_KEYS:
+    for key in sorted(RECIPIENT_KEYS):
         value = arguments.get(key)
         if value is None:
             continue

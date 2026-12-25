@@ -35,6 +35,10 @@ logger = get_logger(__name__)
 
 Handler = Callable[..., Any]
 
+# Tool arguments that hold email recipients. The policy engine checks their
+# domains; DLP treats them as destinations rather than leaked content.
+RECIPIENT_KEYS = frozenset({"to", "cc", "bcc"})
+
 
 @dataclass(frozen=True)
 class ToolSpec:

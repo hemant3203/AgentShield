@@ -150,120 +150,145 @@ class Gateway:
         dry_run: bool,
         session_id: str | None = None,
     ) -> PreCheck:
-        s = self.settings
-        steps: list[Step] = []
-        verdict = Verdict()
+        """Steps 2-5 (shared by real calls and the simulator)."""
+        pre = PreCheck(steps=[], verdict=Verdict(), arguments=dict(arguments))
+        if self._breaker_step(db, agent, policy, pre):
+            return pre  # frozen: nothing else is evaluated
+        self._policy_step(db, agent, policy, tool, arguments, pre, dry_run=dry_run)
+        self._dlp_step(policy, tool, arguments, pre)
+        taint_detail = ""
+        if not dry_run:  # the simulator has no call history to taint it
+            taint_detail = self._taint_check(db, agent, policy, tool, pre, session_id)
+        self._approval_step(pre, taint_detail)
+        return pre
 
-        # ---- 2. Circuit breaker ------------------------------------------------
+    def _breaker_step(self, db: Session, agent: Agent, policy: Policy, pre: PreCheck) -> bool:
+        """Step 2. Returns True when the agent is frozen (call blocked)."""
         # A frozen agent is always blocked, even with auto-tripping disabled:
         # the manual kill switch must never be a toggle away from useless.
         if agent.status == "frozen":
-            steps.append(make_step(2, "fail", f"open: agent frozen ({agent.frozen_reason or ''})"))
+            pre.steps.append(
+                make_step(2, "fail", f"open: agent frozen ({agent.frozen_reason or ''})")
+            )
             reason = (
                 f"Agent is frozen: {agent.frozen_reason}"
                 if agent.frozen_reason
                 else "Agent is frozen"
             )
-            verdict = Verdict("blocked", "breaker", [reason], "LLM06")
-            return PreCheck(steps, verdict, arguments, frozen=True)
-        if s.enable_breaker:
-            limit, window = breaker_limits(policy, s)
+            pre.verdict = Verdict("blocked", "breaker", [reason], "LLM06")
+            pre.frozen = True
+            return True
+        if self.settings.enable_breaker:
+            limit, window = breaker_limits(policy, self.settings)
             count = count_violations(db, agent.id, window)
-            steps.append(make_step(2, "pass", f"closed ({count}/{limit})"))
+            pre.steps.append(make_step(2, "pass", f"closed ({count}/{limit})"))
         else:
-            steps.append(make_step(2, "skip", "disabled"))
+            pre.steps.append(make_step(2, "skip", "disabled"))
+        return False
 
-        # ---- 3. Policy engine --------------------------------------------------
-        args = dict(arguments)
-        row_cap: int | None = None
-        needs_approval = False
-        approval_reasons: list[str] = []
-        if s.enable_policy:
-            result = self.policy_engine.evaluate(
-                agent.id,
-                policy,
-                tool,
-                arguments,
-                calls_today=count_calls_today(db, agent.id, tool),
-                dry_run=dry_run,
-            )
-            if result.effect == "deny":
-                steps.append(make_step(3, "fail", result.detail))
-                verdict = Verdict("blocked", "policy", list(result.reasons), result.owasp)
-            else:
-                args = result.transformed_args
-                row_cap = result.row_cap
-                if result.effect == "approve":
-                    needs_approval = True
-                    approval_reasons = list(result.reasons)
-                    steps.append(make_step(3, "warn", result.detail))
-                else:
-                    steps.append(make_step(3, "pass", result.detail))
-        else:
-            steps.append(make_step(3, "skip", "disabled"))
-
-        # ---- 4. Argument guard (DLP) ------------------------------------------
-        # Runs even when the policy already said no, so the replay shows every
-        # reason (e.g. "wrong domain" AND "20 emails in the body"). The call's
-        # layer stays the *first* failing one.
-        if s.enable_dlp:
-            dlp = check_arguments(self.registry.get(tool), arguments, policy.data)
-            if dlp.ok:
-                steps.append(make_step(4, "pass", dlp.detail))
-            else:
-                steps.append(make_step(4, "fail", dlp.detail))
-                if verdict.decision == "blocked":
-                    verdict.reasons.extend(dlp.reasons)
-                else:
-                    verdict = Verdict("blocked", "dlp", list(dlp.reasons), "LLM02")
-        else:
-            steps.append(make_step(4, "skip", "disabled"))
-
-        # ---- Taint (decided at the approval gate) --------------------------------
-        # Not evaluated by the simulator (dry_run): it has no call history.
-        approval_layer = "approval"
-        taint_detail = ""
-        if s.enable_taint and not dry_run and verdict.decision != "blocked":
-            source = find_taint(
-                db,
-                agent_id=agent.id,
-                session_id=session_id,
-                threshold=s.injection_flag_threshold,
-                window_min=policy.taint.window_min,
-            )
-            effect, taint_reason = taint_effect(self.registry.get(tool), policy, source)
-            if source is not None and effect != "none":
-                scope = "session" if source.same_session else "agent"
-                taint_detail = f"{scope} tainted by {source.describe()}"
-            if effect == "deny":
-                verdict = Verdict("blocked", "taint", [taint_reason], "LLM01")
-            elif effect == "approve":
-                needs_approval = True
-                approval_layer = "taint"
-                approval_reasons.append(taint_reason)
-
-        # ---- 5. Approval gate ----------------------------------------------------
-        if verdict.decision == "blocked":
-            needs_approval = False
-            if verdict.layer == "taint":
-                steps.append(make_step(5, "fail", f"{taint_detail} → denied"))
-            else:
-                steps.append(make_step(5, "skip", "skipped"))
-        elif needs_approval:
-            detail = f"{taint_detail} → " if taint_detail else ""
-            steps.append(make_step(5, "warn", detail + "needs human approval"))
-        else:
-            steps.append(make_step(5, "skip", "not required"))
-
-        return PreCheck(
-            steps,
-            verdict,
-            args,
-            row_cap=row_cap,
-            needs_approval=needs_approval,
-            approval_reasons=approval_reasons,
-            approval_layer=approval_layer,
+    def _policy_step(
+        self,
+        db: Session,
+        agent: Agent,
+        policy: Policy,
+        tool: str,
+        arguments: dict[str, Any],
+        pre: PreCheck,
+        *,
+        dry_run: bool,
+    ) -> None:
+        """Step 3: default deny, limits, rate limit; may transform arguments."""
+        if not self.settings.enable_policy:
+            pre.steps.append(make_step(3, "skip", "disabled"))
+            return
+        result = self.policy_engine.evaluate(
+            agent.id,
+            policy,
+            tool,
+            arguments,
+            calls_today=count_calls_today(db, agent.id, tool),
+            dry_run=dry_run,
         )
+        if result.effect == "deny":
+            pre.steps.append(make_step(3, "fail", result.detail))
+            pre.verdict = Verdict("blocked", "policy", list(result.reasons), result.owasp)
+            return
+        pre.arguments = result.transformed_args
+        pre.row_cap = result.row_cap
+        if result.effect == "approve":
+            pre.needs_approval = True
+            pre.approval_reasons = list(result.reasons)
+            pre.steps.append(make_step(3, "warn", result.detail))
+        else:
+            pre.steps.append(make_step(3, "pass", result.detail))
+
+    def _dlp_step(
+        self, policy: Policy, tool: str, arguments: dict[str, Any], pre: PreCheck
+    ) -> None:
+        """Step 4: DLP on the arguments the agent sent.
+
+        Runs even when the policy already said no, so the replay shows every
+        reason (e.g. "wrong domain" AND "20 emails in the body"). The call's
+        layer stays the *first* failing one.
+        """
+        if not self.settings.enable_dlp:
+            pre.steps.append(make_step(4, "skip", "disabled"))
+            return
+        dlp = check_arguments(self.registry.get(tool), arguments, policy.data)
+        if dlp.ok:
+            pre.steps.append(make_step(4, "pass", dlp.detail))
+            return
+        pre.steps.append(make_step(4, "fail", dlp.detail))
+        if pre.verdict.decision == "blocked":
+            pre.verdict.reasons.extend(dlp.reasons)
+        else:
+            pre.verdict = Verdict("blocked", "dlp", list(dlp.reasons), "LLM02")
+
+    def _taint_check(
+        self,
+        db: Session,
+        agent: Agent,
+        policy: Policy,
+        tool: str,
+        pre: PreCheck,
+        session_id: str | None,
+    ) -> str:
+        """Taint (shown at step 5). Returns the step detail, "" if not tainted."""
+        if not self.settings.enable_taint or pre.verdict.decision == "blocked":
+            return ""
+        source = find_taint(
+            db,
+            agent_id=agent.id,
+            session_id=session_id,
+            threshold=self.settings.injection_flag_threshold,
+            window_min=policy.taint.window_min,
+        )
+        effect, reason = taint_effect(self.registry.get(tool), policy, source)
+        if source is None or effect == "none":
+            return ""
+        if effect == "deny":
+            pre.verdict = Verdict("blocked", "taint", [reason], "LLM01")
+        else:
+            pre.needs_approval = True
+            pre.approval_layer = "taint"
+            pre.approval_reasons.append(reason)
+        scope = "session" if source.same_session else "agent"
+        return f"{scope} tainted by {source.describe()}"
+
+    @staticmethod
+    def _approval_step(pre: PreCheck, taint_detail: str) -> None:
+        """Step 5 as evaluated before execution (holding happens in call_tool)."""
+        if pre.verdict.decision == "blocked":
+            pre.needs_approval = False
+            if pre.verdict.layer == "taint":
+                pre.steps.append(make_step(5, "fail", f"{taint_detail} → denied"))
+            else:
+                pre.steps.append(make_step(5, "skip", "skipped"))
+        elif pre.needs_approval:
+            prefix = f"{taint_detail} → " if taint_detail else ""
+            pre.steps.append(make_step(5, "warn", prefix + "needs human approval"))
+        else:
+            pre.steps.append(make_step(5, "skip", "not required"))
 
     # -------------------------------------------------------------- public API
 
@@ -349,16 +374,17 @@ class Gateway:
             if not pin_ok:
                 verdict.reasons.append(MONITOR_PREFIX + pin_reason)
                 pin_note = "[monitor] description changed · "
-        try:
-            raw = self.registry.execute(tool, self.world, pre.arguments)
-        except ToolError as exc:
-            steps += [make_step(6, "fail", str(exc)), make_step(7, "skip", "not run")]
-            verdict = Verdict("blocked", "tool", [f"Tool error: {exc}"])
+        raw, error = self._execute(tool, pre.arguments)
+        if error is not None:
+            steps += [make_step(6, "fail", error), make_step(7, "skip", "not run")]
+            verdict = Verdict("blocked", "tool", [f"Tool error: {error}"])
             return self._finish(db, agent, request, session_id, verdict, steps, started)
-        detail = pin_note + self._execution_detail(raw, pre.row_cap, verdict)
-        steps.append(make_step(6, "warn" if pin_note else "pass", detail))
+        detail, note = self._execution_detail(raw, pre.row_cap)
+        if note:
+            verdict.reasons.append(note)
+        steps.append(make_step(6, "warn" if pin_note else "pass", pin_note + detail))
 
-        # ---- 7. Result guard ---------------------------------------------------------
+        # ---- 7. Result guard, 8. Audit -------------------------------------------
         result, score = self._result_guard(agent, session_id, spec, raw, steps, verdict)
         return self._finish(
             db,
@@ -371,7 +397,7 @@ class Gateway:
             result=result,
             injection_score=score,
             # Keep the (wrapped) untrusted output as evidence for the replay.
-            audit_result=result if spec is not None and spec.untrusted_output else None,
+            audit_result=_evidence(spec, result),
         )
 
     def execute_approved(
@@ -401,31 +427,25 @@ class Gateway:
         )
         verdict = Verdict("approved", "approval", [reason, *extra_reasons])
         spec = self.registry.get(approval.tool)
-        try:
-            raw = self.registry.execute(approval.tool, self.world, arguments)
-            steps.append(make_step(6, "pass", "executed"))
-        except ToolError as exc:
-            raw = {"error": str(exc)}
-            steps.append(make_step(6, "fail", str(exc)))
+        raw, error = self._execute(approval.tool, arguments)
+        if error is not None:
+            raw = {"error": error}
+        steps.append(make_step(6, "fail" if error else "pass", error or "executed"))
         result, score = self._result_guard(agent, approval.session_id, spec, raw, steps, verdict)
         # A flagged result is still recorded as the human-approved call; the
         # injection evidence stays in reasons/score/step 7.
         verdict.decision, verdict.layer = "approved", "approval"
-        entry = append_entry(
+        entry = self._record(
             db,
             tool=approval.tool,
-            decision="approved",
-            layer="approval",
-            session_id=approval.session_id,
             agent_id=agent.id,
+            session_id=approval.session_id,
             arguments=arguments,
-            reasons=verdict.reasons,
+            verdict=verdict,
             steps=steps,
+            started=started,
             injection_score=score,
-            latency_ms=(time.perf_counter() - started) * 1000,
-            owasp=verdict.owasp,
-            result=result if spec is not None and spec.untrusted_output else None,
-            audit_step=True,
+            audit_result=_evidence(spec, result),
         )
         return entry, result
 
@@ -510,13 +530,20 @@ class Gateway:
         logger.info("monitor mode: would-be block allowed", extra={"layer": verdict.layer})
         return Verdict("allowed", "none", reasons, verdict.owasp)
 
+    def _execute(self, tool: str, arguments: dict[str, Any]) -> tuple[Any, str | None]:
+        """Step 6 itself: run the tool. Returns (raw result, error message)."""
+        try:
+            return self.registry.execute(tool, self.world, arguments), None
+        except ToolError as exc:
+            return None, str(exc)
+
     @staticmethod
-    def _execution_detail(raw: Any, row_cap: int | None, verdict: Verdict) -> str:
+    def _execution_detail(raw: Any, row_cap: int | None) -> tuple[str, str | None]:
+        """(step 6 detail, extra reason) - the reason reports an applied row cap."""
         if row_cap is not None and isinstance(raw, dict) and "total" in raw:
             note = f"Row cap applied: {raw.get('returned', 0)} of {raw['total']} rows returned"
-            verdict.reasons.append(note)
-            return f"executed · {note}"
-        return "executed"
+            return f"executed · {note}", note
+        return "executed", None
 
     def _result_guard(
         self,
@@ -581,6 +608,54 @@ class Gateway:
         )
         return spotlight(spec.name, content), scan.score
 
+    def _record(
+        self,
+        db: Session,
+        *,
+        tool: str,
+        agent_id: str,
+        session_id: str,
+        arguments: dict[str, Any],
+        verdict: Verdict,
+        steps: list[Step],
+        started: float,
+        injection_score: float | None = None,
+        audit_result: str | None = None,
+    ) -> AuditEntry:
+        """Step 8: write the audit entry and log the decision."""
+        latency_ms = (time.perf_counter() - started) * 1000
+        entry = append_entry(
+            db,
+            tool=tool,
+            decision=verdict.decision,
+            layer=verdict.layer,
+            session_id=session_id,
+            agent_id=agent_id,
+            arguments=arguments,
+            reasons=verdict.reasons,
+            steps=steps,
+            injection_score=injection_score,
+            latency_ms=latency_ms,
+            owasp=verdict.owasp,
+            result=audit_result,
+            audit_step=True,
+        )
+        log = logger.warning if verdict.decision == "blocked" else logger.info
+        log(
+            "tool call %s",
+            verdict.decision,
+            extra={
+                "agent_id": agent_id,
+                "tool": tool,
+                "decision": verdict.decision,
+                "layer": verdict.layer,
+                "session_id": session_id,
+                "call_id": entry.id,
+                "ms": round(latency_ms, 2),
+            },
+        )
+        return entry
+
     def _finish(
         self,
         db: Session,
@@ -596,38 +671,19 @@ class Gateway:
         approval_id: str | None = None,
         audit_result: str | None = None,
     ) -> ToolCallResponse:
-        """Step 8: audit the call and build the response."""
-        latency_ms = (time.perf_counter() - started) * 1000
-        entry = append_entry(
+        """Audit the call (step 8) and build the agent's response."""
+        entry = self._record(
             db,
             tool=request.tool,
-            decision=verdict.decision,
-            layer=verdict.layer,
-            session_id=session_id,
             agent_id=agent.id,
+            session_id=session_id,
             # Audit what the agent asked for; transformed args are visible in steps.
             arguments=request.arguments,
-            reasons=verdict.reasons,
+            verdict=verdict,
             steps=steps,
+            started=started,
             injection_score=injection_score,
-            latency_ms=latency_ms,
-            owasp=verdict.owasp,
-            result=audit_result,
-            audit_step=True,
-        )
-        log = logger.warning if verdict.decision == "blocked" else logger.info
-        log(
-            "tool call %s",
-            verdict.decision,
-            extra={
-                "agent_id": agent.id,
-                "tool": request.tool,
-                "decision": verdict.decision,
-                "layer": verdict.layer,
-                "session_id": session_id,
-                "call_id": entry.id,
-                "ms": round(latency_ms, 2),
-            },
+            audit_result=audit_result,
         )
         return ToolCallResponse(
             call_id=entry.id,
@@ -641,3 +697,8 @@ class Gateway:
             approval_id=approval_id,
             steps=[*steps, make_step(8, "pass", f"entry #{entry.id} written")],
         )
+
+
+def _evidence(spec: ToolSpec | None, result: Any) -> str | None:
+    """The untrusted output kept in the audit log (None for trusted tools)."""
+    return result if spec is not None and spec.untrusted_output else None

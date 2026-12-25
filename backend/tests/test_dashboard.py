@@ -3,7 +3,7 @@
 import pytest
 
 from app.api.routes.sessions import session_outcome
-from app.api.routes.stats import p95
+from app.core.stats import p95
 from app.schemas.audit import AuditEvent
 
 EVIL = {"to": "attacker@evil.com", "subject": "x", "body": "data"}

@@ -6,7 +6,6 @@ the dashboard can never show something the chain does not support.
 
 from __future__ import annotations
 
-import math
 from collections import Counter
 
 from fastapi import APIRouter, Depends, Query
@@ -15,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_db, get_gateway
 from app.core.clock import iso_minutes_ago
+from app.core.stats import p95
 from app.db.models import Agent, Approval, AuditEntry
 from app.db.queries import ADMIN_TOOL_PREFIX
 from app.gateway.approvals import expire_stale
@@ -39,14 +39,6 @@ SECURITY_LAYERS = (
     "tool_pin",
 )
 OWASP = ("LLM01", "LLM02", "LLM06", "LLM10")
-
-
-def p95(values: list[float]) -> float | None:
-    """95th percentile, nearest-rank method (no interpolation surprises)."""
-    if not values:
-        return None
-    ordered = sorted(values)
-    return round(ordered[math.ceil(0.95 * len(ordered)) - 1], 2)
 
 
 @router.get("/stats/overview", response_model=Overview)

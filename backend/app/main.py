@@ -20,7 +20,17 @@ from fastapi import Depends, FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 
 from app import __version__
-from app.api.routes import agents, approvals, audit, health, policy, tools
+from app.api.routes import (
+    agents,
+    approvals,
+    audit,
+    events,
+    health,
+    policy,
+    sessions,
+    stats,
+    tools,
+)
 from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging, get_logger, request_id_ctx
 from app.core.security import require_admin
@@ -127,6 +137,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(audit.router, prefix=API_PREFIX, dependencies=admin)
     app.include_router(approvals.router, prefix=API_PREFIX, dependencies=admin)
     app.include_router(tools.router, prefix=API_PREFIX, dependencies=admin)
+    app.include_router(stats.router, prefix=API_PREFIX, dependencies=admin)
+    app.include_router(events.router, prefix=API_PREFIX, dependencies=admin)
+    app.include_router(sessions.router, prefix=API_PREFIX, dependencies=admin)
     if settings.environment in ("dev", "test"):
         # The rug-pull simulator must never exist in production.
         app.include_router(tools.dev_router, prefix=API_PREFIX, dependencies=admin)

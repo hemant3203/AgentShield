@@ -12,6 +12,7 @@ arguments raise :class:`ToolError` so the gateway can report a tool failure.
 
 from __future__ import annotations
 
+import math
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -23,10 +24,16 @@ class ToolError(Exception):
 
 
 def _as_number(value: Any, name: str) -> float:
+    """Parse a numeric argument; booleans, NaN and Infinity are not numbers."""
+    if isinstance(value, bool):
+        raise ToolError(f"'{name}' must be a number")
     try:
-        return float(value)
-    except (TypeError, ValueError) as exc:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
         raise ToolError(f"'{name}' must be a number") from exc
+    if not math.isfinite(number):
+        raise ToolError(f"'{name}' must be a finite number")
+    return number
 
 
 def _ticket_key(ticket_id: Any) -> str:

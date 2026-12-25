@@ -17,7 +17,10 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, Request, Response
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app import __version__
 from app.api.routes import (
@@ -99,6 +102,16 @@ def create_app(settings: Settings | None = None, *, configure_logs: bool = True)
     # The pipeline and its stateful parts (rate-limit windows, ...) are per app.
     app.state.gateway = Gateway(settings, app.state.registry, app.state.world)
     app.state.policy_engine = app.state.gateway.policy_engine
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(_request: Request, exc: RequestValidationError) -> JSONResponse:
+        """422 like FastAPI's default, but never echo the rejected input.
+
+        The default echoes it, which fails for NaN/Infinity (not valid JSON)
+        and would also reflect whatever an agent sent back into logs/clients.
+        """
+        errors = [{k: v for k, v in e.items() if k not in ("input", "ctx")} for e in exc.errors()]
+        return JSONResponse(status_code=422, content={"detail": jsonable_encoder(errors)})
 
     app.add_middleware(
         CORSMiddleware,

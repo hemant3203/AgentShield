@@ -21,6 +21,7 @@ single gateway process; running several replicas needs a shared store
 from __future__ import annotations
 
 import json
+import math
 import threading
 import time
 from collections import deque
@@ -178,6 +179,21 @@ class PolicyResult:
     row_cap: int | None = None
 
 
+def finite_number(value: Any) -> float | None:
+    """``value`` as a finite float, or None if it is not a real number.
+
+    Booleans are rejected (``True`` is 1 in Python, not an amount) and so are
+    NaN and +/-Infinity, which make every ``>`` comparison meaningless.
+    """
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
+
+
 def format_inr(amount: float) -> str:
     """₹5,000 / ₹2,499.50 - how amounts appear in reasons."""
     return f"₹{amount:,.0f}" if float(amount).is_integer() else f"₹{amount:,.2f}"
@@ -292,15 +308,21 @@ def _check_limits(
 
     # ---- money ------------------------------------------------------------------
     if limits.max_amount is not None or limits.approval_over_amount is not None:
-        try:
-            amount = float(arguments.get("amount", 0))
-        except (TypeError, ValueError):
+        amount = finite_number(arguments.get("amount", 0))
+        if amount is None:
             # Fail closed: a limit we cannot evaluate is a deny, not an allow.
-            amount = None
+            # NaN matters most: every comparison with NaN is False, so "NaN"
+            # would otherwise slip past both max_amount and the approval limit.
             found.deny(
                 "Amount is not a number", "amount is not numeric", _rule(tool, "max_amount", None)
             )
-        if amount is not None:
+        elif amount <= 0:
+            found.deny(
+                "Amount must be a positive number",
+                "amount is not positive",
+                _rule(tool, "max_amount", limits.max_amount),
+            )
+        else:
             if limits.max_amount is not None and amount > limits.max_amount:
                 found.deny(
                     f"{format_inr(amount)} is over the {format_inr(limits.max_amount)} maximum",
@@ -325,10 +347,9 @@ def _check_limits(
         )
 
     if limits.max_rows is not None:
-        try:
-            requested = int(arguments.get("limit", limits.max_rows))
-        except (TypeError, ValueError):
-            requested = limits.max_rows
+        # Anything that is not a finite number ("inf", NaN, True) gets the cap.
+        number = finite_number(arguments.get("limit", limits.max_rows))
+        requested = int(number) if number is not None else limits.max_rows
         # Never return more rows than the cap, whatever the agent asked for.
         transformed["limit"] = max(0, min(requested, limits.max_rows))
         return limits.max_rows

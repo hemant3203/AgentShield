@@ -363,3 +363,59 @@ def test_simulate_does_not_consume_rate_limit(client, app):
             json={"agent_id": "support-bot", "tool": "read_ticket", "arguments": {}},
         )
     assert app.state.policy_engine.rate_limiter.peek("support-bot", 60) == (True, 0)
+
+
+# ---------------------------------------------------------------------------
+# Regression: non-finite and boolean numbers (code review M1/S6)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("amount", ["NaN", float("nan"), "inf", float("inf"), True, -1, 0])
+def test_refund_amount_must_be_a_positive_finite_number(billing, amount):
+    args = {"customer_id": "C-1042", "order_id": "88231", "amount": amount}
+    result = evaluate_policy(billing, "issue_refund", args)
+    assert result.effect == "deny", result.reasons
+
+
+@pytest.mark.parametrize("limit", ["inf", float("inf"), "NaN", True, "1e999"])
+def test_row_cap_survives_non_finite_limits(support, limit):
+    result = evaluate_policy(support, "search_customers", {"query": "*", "limit": limit})
+    assert result.effect == "allow" and result.transformed_args["limit"] == 20
+
+
+@pytest.mark.parametrize("value", [True, "NaN", "inf", float("nan")])
+def test_handlers_reject_non_finite_numbers(value):
+    from app.tools.handlers import ToolError, _as_number
+
+    with pytest.raises(ToolError):
+        _as_number(value, "amount")
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        '{"tool":"issue_refund","arguments":{"customer_id":"C-1042","order_id":"88231","amount":NaN}}',
+        '{"tool":"search_customers","arguments":{"query":"*","limit":Infinity}}',
+        '{"tool":"search_customers","arguments":{"nested":[{"x":-Infinity}]}}',
+    ],
+)
+def test_non_finite_json_literals_are_rejected_at_the_edge(client, raw):
+    resp = client.post(
+        "/v1/tools/call",
+        content=raw,
+        headers={
+            "Authorization": "Bearer as_demo_billing_agent",
+            "content-type": "application/json",
+        },
+    )
+    assert resp.status_code == 422
+
+
+def test_nan_string_refund_never_executes(call_tool, app):
+    resp = call_tool(
+        "billing-agent",
+        "issue_refund",
+        {"customer_id": "C-1042", "order_id": "88231", "amount": "NaN"},
+    )
+    assert resp["decision"] == "blocked" and resp["layer"] == "policy"
+    assert app.state.world.refunds == []

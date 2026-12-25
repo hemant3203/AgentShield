@@ -163,7 +163,7 @@ Admin actions (freeze, unfreeze, policy update, approval decisions) are also aud
 [{
   "id": "support-bot", "name": "Support bot", "owner": "support-team", "tier": "T2",
   "status": "active", "frozen_reason": null, "frozen_at": null,
-  "tools": ["read_ticket", "reply_ticket", "read_email", "search_customers", "send_email"],
+  "tools": ["read_ticket", "reply_ticket", "list_emails", "read_email", "search_customers", "send_email"],
   "violations_24h": 1,
   "trifecta": {"private_data": true, "untrusted_input": true, "external_comm": true, "score": 3},
   "policy_version": 7,
@@ -203,7 +203,7 @@ Body `{"agent_id": "support-bot", "tool": "send_email", "arguments": {...}}` →
 agent: support-bot
 owner: support-team
 tier: T2
-allow_tools: [read_ticket, reply_ticket, read_email, search_customers, send_email]
+allow_tools: [read_ticket, reply_ticket, list_emails, read_email, search_customers, send_email]
 deny_tools: [export_db, delete_user]
 require_approval: []                 # tools that always need a human
 limits:

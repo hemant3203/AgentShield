@@ -298,6 +298,7 @@ def test_agent_tools_come_from_policy(client):
     assert agent["tools"] == [
         "read_ticket",
         "reply_ticket",
+        "list_emails",
         "read_email",
         "search_customers",
         "send_email",

@@ -37,3 +37,20 @@ export function describeAction(approval: Pick<Approval, 'tool' | 'arguments'>): 
 export function msUntilExpiry(approval: Pick<Approval, 'expires_at'>, now: number): number {
   return new Date(approval.expires_at).getTime() - now;
 }
+
+/** Plain-English verbs for known tools, used in "billing-agent wants to issue a refund". */
+const TOOL_VERBS: Record<string, string> = {
+  issue_refund: 'issue a refund',
+  send_email: 'send an email',
+  reply_ticket: 'reply to a ticket',
+  delete_user: 'delete a user',
+  export_db: 'export the database',
+  fetch_url: 'fetch a web page',
+  search_customers: 'search customers',
+};
+
+/** "billing-agent wants to issue a refund" */
+export function describeRequest(approval: Pick<Approval, 'agent_id' | 'tool'>): string {
+  const verb = TOOL_VERBS[approval.tool] ?? `call ${approval.tool}`;
+  return `${approval.agent_id} wants to ${verb}`;
+}

@@ -3,16 +3,18 @@
  *
  * Polling:
  * - pending approvals count (badge on "Approvals") every 15s, so a new
- *   request is noticed quickly from any screen;
+ *   request is noticed quickly from any screen (and immediately after a
+ *   decision, via lib/events.ts);
  * - gateway health and audit-chain verification every 30s. Verifying the
  *   chain re-hashes the whole log on the server, so we keep it infrequent.
  */
-import { useCallback } from 'react';
+import { useCallback, useEffect } from 'react';
 import { NavLink } from 'react-router-dom';
 import { listApprovals } from '../api/approvals';
 import { getHealth } from '../api/overview';
 import { verifyAuditChain } from '../api/sessions';
 import { useApi } from '../hooks/useApi';
+import { onApprovalsChanged } from '../lib/events';
 import ShieldIcon from './ShieldIcon';
 
 const APPROVALS_POLL_MS = 15_000;
@@ -43,6 +45,10 @@ export default function Sidebar({ onNavigate }: SidebarProps) {
   const loadPending = useCallback((signal: AbortSignal) => listApprovals('pending', signal), []);
   const pending = useApi(loadPending, { pollMs: APPROVALS_POLL_MS });
   const pendingCount = pending.data?.length ?? 0;
+  const refreshPending = pending.refresh;
+
+  // Update the badge as soon as someone approves or denies a request.
+  useEffect(() => onApprovalsChanged(() => void refreshPending()), [refreshPending]);
 
   const health = useApi(getHealth, { pollMs: STATUS_POLL_MS });
   const audit = useApi(verifyAuditChain, { pollMs: STATUS_POLL_MS });

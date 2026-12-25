@@ -49,6 +49,7 @@ from app.gateway.guards.injection import (
     quarantine_notice,
 )
 from app.gateway.notifier import Notifier
+from app.gateway.pins import check_pin
 from app.gateway.policy import PolicyEngine, load_policy
 from app.gateway.spotlight import spotlight
 from app.gateway.steps import make_step
@@ -315,13 +316,27 @@ class Gateway:
 
         # ---- 6. Execute tool -------------------------------------------------------
         spec = self.registry.get(tool)
+        pin_note = ""
+        if spec is not None and self.settings.enable_tool_pins:
+            pin_ok, pin_reason = check_pin(db, spec)
+            if not pin_ok and self.settings.enforcement_mode == "enforce":
+                steps += [
+                    make_step(6, "fail", "not run: tool description changed since it was pinned"),
+                    make_step(7, "skip", "not run"),
+                ]
+                verdict = Verdict("blocked", "tool_pin", [pin_reason])
+                return self._finish(db, agent, request, session_id, verdict, steps, started)
+            if not pin_ok:
+                verdict.reasons.append(MONITOR_PREFIX + pin_reason)
+                pin_note = "[monitor] description changed · "
         try:
             raw = self.registry.execute(tool, self.world, pre.arguments)
         except ToolError as exc:
             steps += [make_step(6, "fail", str(exc)), make_step(7, "skip", "not run")]
             verdict = Verdict("blocked", "tool", [f"Tool error: {exc}"])
             return self._finish(db, agent, request, session_id, verdict, steps, started)
-        steps.append(make_step(6, "pass", self._execution_detail(raw, pre.row_cap, verdict)))
+        detail = pin_note + self._execution_detail(raw, pre.row_cap, verdict)
+        steps.append(make_step(6, "warn" if pin_note else "pass", detail))
 
         # ---- 7. Result guard ---------------------------------------------------------
         result, score = self._result_guard(agent, session_id, spec, raw, steps, verdict)

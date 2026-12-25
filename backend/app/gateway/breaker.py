@@ -31,8 +31,9 @@ from app.schemas.policy import Policy
 logger = get_logger(__name__)
 
 BREAKER_ACTOR = "circuit-breaker"
-# Blocks by these layers are not the agent misbehaving.
-_NOT_VIOLATIONS = ("breaker", "tool")
+# Blocks by these layers are not the agent misbehaving (a bad argument, the
+# freeze itself, or a tool whose description changed under it).
+_NOT_VIOLATIONS = ("breaker", "tool", "tool_pin")
 
 
 def breaker_limits(policy: Policy, settings: Settings) -> tuple[int, int]:

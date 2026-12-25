@@ -30,6 +30,7 @@ from app.core.logging import get_logger
 from app.db.models import Agent, Approval
 from app.db.queries import count_blocked, max_injection_score, utc_midnight_iso
 from app.gateway.audit import append_entry
+from app.gateway.pins import check_pin
 from app.gateway.policy import format_inr
 from app.gateway.steps import make_step
 from app.schemas.common import Step
@@ -253,6 +254,12 @@ def approve(
         # The kill switch outranks an earlier human decision.
         raise ApprovalError(409, f"Agent {agent.id} is frozen; unfreeze it first")
     arguments, extra = _validated_override(json.loads(approval.arguments), override_arguments)
+    spec = gateway.registry.get(approval.tool)
+    if spec is not None and gateway.settings.enable_tool_pins:
+        pin_ok, pin_reason = check_pin(db, spec)
+        if not pin_ok:
+            # A human approved the call, not a tool that changed afterwards.
+            raise ApprovalError(409, pin_reason)
 
     approval.status = "approved"
     approval.decided_by = decided_by

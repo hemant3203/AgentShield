@@ -148,8 +148,8 @@ def _bulk_body(n: int) -> str:
             False,
             "PAN",
         ),
-        # Non-outbound tools are not subject to the bulk rule.
-        ("reply_ticket", {"ticket_id": "4812", "body": _bulk_body(20)}, True, None),
+        # Ticket replies reach the customer: the outbound bulk-PII rule applies.
+        ("reply_ticket", {"ticket_id": "4812", "body": _bulk_body(20)}, False, "20 emails"),
         (
             "send_email",
             {"to": "a@company.com", "subject": "x", "body": "card 4111111111111111"},

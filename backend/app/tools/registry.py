@@ -81,9 +81,12 @@ def default_specs() -> list[ToolSpec]:
             ["untrusted_input"],
             untrusted_output=True,
         ),
-        # Replies go only to the ticket's existing requester, so this is not a
-        # free-form outbound channel (not external_comm); DLP still scans it.
-        _spec("reply_ticket", "Post a reply on a support ticket.", []),
+        # A reply is delivered to the customer, i.e. it leaves the company:
+        # external_comm, so session taint and the bulk-PII/exfiltration DLP
+        # rules apply to it like to send_email. (The description text is
+        # unchanged on purpose: it is pinned, and capabilities are not part
+        # of the pinned hash.)
+        _spec("reply_ticket", "Post a reply on a support ticket.", ["external_comm"]),
         _spec(
             "list_emails",
             "List messages in the support inbox (sender and subject).",

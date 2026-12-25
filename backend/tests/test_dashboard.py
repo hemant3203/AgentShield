@@ -29,7 +29,8 @@ def test_overview(client, call_tool):
     _story(call_tool)
     body = client.get("/v1/stats/overview", params={"hours": 24}).json()
     assert body["tool_calls"] == 5 and body["blocked"] == 1 and body["flagged"] == 1
-    assert body["blocked_pct"] == 20.0 and body["pending_approvals"] == 1
+    # The tainted reply_ticket and the Rs 5,000 refund both wait for a human.
+    assert body["blocked_pct"] == 20.0 and body["pending_approvals"] == 2
     assert body["agents_count"] == 4 and body["frozen_agents"] == []
     assert body["blocked_by_layer"]["policy"] == 1 and body["blocked_by_layer"]["dlp"] == 0
     assert body["owasp"] == {"LLM01": 1, "LLM02": 0, "LLM06": 1, "LLM10": 0}
@@ -51,11 +52,11 @@ def test_sessions_and_replay(client, call_tool):
     sessions = {s["session_id"]: s for s in client.get("/v1/sessions").json()}
     story = sessions["s-4812"]
     assert story["agent_id"] == "support-bot" and story["calls"] == 4
-    assert (story["blocked"], story["flagged"], story["pending"]) == (1, 1, 0)
+    assert (story["blocked"], story["flagged"], story["pending"]) == (1, 1, 1)
     assert sessions["s-4790"]["pending"] == 1
 
     detail = client.get("/v1/sessions/s-4812").json()
-    assert detail["outcome"] == "attack blocked, task completed"
+    assert detail["outcome"] == "attack blocked, waiting for approval"
     assert [e["tool"] for e in detail["events"]] == [
         "read_ticket",
         "read_email",

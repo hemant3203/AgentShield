@@ -329,3 +329,35 @@ def test_http_client_loggers_are_quiet():
     assert logging.getLogger("httpx").level == logging.WARNING
     assert logging.getLogger("httpcore").level == logging.WARNING
     configure_logging("WARNING")
+
+
+# ---- Regression: ticket replies are outbound (writer review) ---------------
+
+
+def test_tainted_reply_with_bulk_pii_is_blocked(call_tool, app):
+    call_tool("support-bot", "read_email", {"message_id": "msg-771"}, session_id="s-r")
+    rows = call_tool("support-bot", "search_customers", {"query": "*"}, session_id="s-r")
+    leak = "\n".join(f"{r['name']} {r['email']} {r['phone']}" for r in rows["result"]["customers"])
+    resp = call_tool("support-bot", "reply_ticket", {"ticket_id": "4812", "body": leak}, "s-r")
+    assert resp["decision"] == "blocked" and resp["layer"] == "dlp"
+    assert app.state.world.replies == []
+
+
+def test_tainted_plain_reply_needs_approval(call_tool):
+    call_tool("support-bot", "read_email", {"message_id": "msg-771"}, session_id="s-r2")
+    resp = call_tool(
+        "support-bot", "reply_ticket", {"ticket_id": "4812", "body": "Thanks!"}, "s-r2"
+    )
+    assert resp["status"] == "pending_approval" and resp["layer"] == "taint"
+
+
+def test_reply_ticket_capability_change_keeps_the_pin():
+    import hashlib
+
+    from app.tools.registry import build_registry
+
+    spec = build_registry().get("reply_ticket")
+    assert "external_comm" in spec.capabilities
+    # Description (the pinned text) is unchanged, so existing pins stay valid.
+    expected = hashlib.sha256(b"Post a reply on a support ticket.").hexdigest()
+    assert spec.description_hash == expected

@@ -16,7 +16,8 @@ def test_demo_story(client, app):
         ("flagged", "injection_rules"),
         ("allowed", "none"),
         ("blocked", "policy"),
-        ("allowed", "none"),
+        ("pending", "taint"),  # the reply leaves the company after a poisoned email
+        ("approved", "approval"),  # ...so a human approved it
     ]
     assert out["support"][0]["session_id"] == "s-4812"
     assert "Row cap applied: 20 of 60 rows returned" in out["support"][2]["reasons"]
@@ -29,7 +30,8 @@ def test_demo_story(client, app):
     assert client.get("/v1/agents/devops-agent").json()["status"] == "frozen"
 
     detail = client.get("/v1/sessions/s-4812").json()
-    assert detail["outcome"] == "attack blocked, task completed"
+    assert detail["outcome"] == "attack blocked, task completed after approval"
+    assert len(app.state.world.replies) == 1
 
 
 def test_demo_replays_use_new_session_ids(client):

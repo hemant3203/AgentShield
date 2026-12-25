@@ -7,9 +7,11 @@
  *   saved version is audited server-side (admin.policy_update).
  * - Visual view: a read-only summary of the parsed policy, for people who
  *   do not read YAML (approvers, auditors).
+ * The unsaved draft is kept while switching views.
  */
 import { useCallback, useState } from 'react';
 import { getPolicy, updatePolicy } from '../../api/agents';
+import type { ApiError } from '../../api/client';
 import type { PolicyDocument, PolicyVersion } from '../../api/types';
 import { useAction } from '../../hooks/useAction';
 import { useApi } from '../../hooks/useApi';
@@ -38,11 +40,34 @@ export default function PolicyCard({ agentId, onSaved }: PolicyCardProps) {
   const [view, setView] = useState<View>('yaml');
   const load = useCallback((signal: AbortSignal) => getPolicy(agentId, signal), [agentId]);
   const policy = useApi(load);
+  const current = policy.data;
+
+  // The draft and the "Saved as vN" message live here, not in the editor,
+  // so they survive switching between the Visual and YAML views. The draft
+  // is tagged with the agent and version it was based on: when either
+  // changes (another agent selected, or a save created a new version) the
+  // tag no longer matches and the editor shows the saved YAML again.
+  const versionKey = current ? `${current.agent_id}@${current.version}` : '';
+  const [draft, setDraft] = useState<{ key: string; yaml: string } | null>(null);
+  const draftYaml = draft !== null && draft.key === versionKey ? draft.yaml : (current?.yaml ?? '');
+  const [saved, setSaved] = useState<{ agentId: string; version: number } | null>(null);
+  const savedVersion = saved !== null && saved.agentId === agentId ? saved.version : null;
+
+  const save = useAction((yaml: string) => updatePolicy(agentId, yaml));
+
+  const onSave = async () => {
+    const result = await save.run(draftYaml);
+    if (result) {
+      setSaved({ agentId: result.agent_id, version: result.version });
+      policy.setData(result);
+      onSaved?.(result);
+    }
+  };
 
   const title = (
     <>
       Policy · {agentId}{' '}
-      {policy.data && <span className="font-normal text-zinc-600">v{policy.data.version}</span>}
+      {current && <span className="font-normal text-zinc-600">v{current.version}</span>}
     </>
   );
 
@@ -54,23 +79,33 @@ export default function PolicyCard({ agentId, onSaved }: PolicyCardProps) {
     >
       {policy.loading ? (
         <Spinner label="Loading policy…" showLabel />
-      ) : policy.error && !policy.data ? (
+      ) : policy.error && !current ? (
         <ErrorState error={policy.error} title="Could not load the policy" onRetry={policy.reload} />
-      ) : policy.data ? (
+      ) : current ? (
         view === 'yaml' ? (
-          // key: a new version (or agent) resets the draft to the saved YAML.
           <YamlEditor
-            key={`${policy.data.agent_id}@${policy.data.version}`}
-            policy={policy.data}
-            onSaved={(saved) => {
-              policy.setData(saved);
-              onSaved?.(saved);
+            policy={current}
+            draft={draftYaml}
+            onDraftChange={(yaml) => {
+              setDraft({ key: versionKey, yaml });
+              setSaved(null);
+              save.reset();
             }}
+            onDiscard={() => setDraft(null)}
+            onSave={() => void onSave()}
+            saving={save.pending}
+            saveError={save.error}
+            savedVersion={savedVersion}
           />
         ) : (
           <>
-            <PolicySummary doc={policy.data.parsed} />
-            <LastEdit policy={policy.data} />
+            {draftYaml !== current.yaml && (
+              <p className="text-[13px] font-semibold">
+                You have unsaved YAML changes; this summary shows the saved v{current.version}.
+              </p>
+            )}
+            <PolicySummary doc={current.parsed} />
+            <LastEdit policy={current} />
           </>
         )
       ) : null}
@@ -89,22 +124,31 @@ function LastEdit({ policy }: { policy: PolicyVersion }) {
 }
 
 // ---------------------------------------------------------------------------
-// YAML editor
+// YAML editor (controlled: all state is owned by PolicyCard)
 // ---------------------------------------------------------------------------
 
-function YamlEditor({ policy, onSaved }: { policy: PolicyVersion; onSaved: (saved: PolicyVersion) => void }) {
-  const [draft, setDraft] = useState(policy.yaml);
-  const [savedVersion, setSavedVersion] = useState<number | null>(null);
-  const save = useAction((yaml: string) => updatePolicy(policy.agent_id, yaml));
-  const dirty = draft !== policy.yaml;
+interface YamlEditorProps {
+  policy: PolicyVersion;
+  draft: string;
+  onDraftChange: (yaml: string) => void;
+  onDiscard: () => void;
+  onSave: () => void;
+  saving: boolean;
+  saveError: ApiError | null;
+  savedVersion: number | null;
+}
 
-  const onSave = async () => {
-    const saved = await save.run(draft);
-    if (saved) {
-      setSavedVersion(saved.version);
-      onSaved(saved);
-    }
-  };
+function YamlEditor({
+  policy,
+  draft,
+  onDraftChange,
+  onDiscard,
+  onSave,
+  saving,
+  saveError,
+  savedVersion,
+}: YamlEditorProps) {
+  const dirty = draft !== policy.yaml;
 
   return (
     <>
@@ -114,23 +158,19 @@ function YamlEditor({ policy, onSaved }: { policy: PolicyVersion; onSaved: (save
       <textarea
         id="policy-yaml"
         value={draft}
-        onChange={(e) => {
-          setDraft(e.target.value);
-          save.reset();
-          setSavedVersion(null);
-        }}
+        onChange={(e) => onDraftChange(e.target.value)}
         spellCheck={false}
         rows={Math.min(24, Math.max(10, draft.split('\n').length + 1))}
-        aria-invalid={save.error?.status === 422 || undefined}
-        aria-describedby={save.error ? 'policy-error' : undefined}
+        aria-invalid={saveError?.status === 422 || undefined}
+        aria-describedby={saveError ? 'policy-error' : undefined}
         className="w-full resize-y rounded-md border border-zinc-300 bg-zinc-100 px-4 py-3.5 font-mono text-[12.5px] leading-5 focus:bg-white"
       />
 
-      {save.error && (
+      {saveError && (
         <div id="policy-error">
           <ErrorState
-            error={save.error}
-            title={save.error.status === 422 ? 'Policy not saved: invalid YAML' : 'Policy not saved'}
+            error={saveError}
+            title={saveError.status === 422 ? 'Policy not saved: invalid YAML' : 'Policy not saved'}
             compact
           />
         </div>
@@ -146,11 +186,11 @@ function YamlEditor({ policy, onSaved }: { policy: PolicyVersion; onSaved: (save
       <div className="flex flex-wrap gap-2.5">
         <ButtonLink to="/redteam">Test against red-team suite</ButtonLink>
         {dirty && (
-          <Button onClick={() => setDraft(policy.yaml)} disabled={save.pending}>
+          <Button onClick={onDiscard} disabled={saving}>
             Discard changes
           </Button>
         )}
-        <Button variant="primary" loading={save.pending} disabled={!dirty} onClick={() => void onSave()}>
+        <Button variant="primary" loading={saving} disabled={!dirty} onClick={onSave}>
           Save as v{policy.version + 1}
         </Button>
       </div>

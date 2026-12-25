@@ -24,6 +24,8 @@ from app.api.routes import health
 from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging, get_logger, request_id_ctx
 from app.db.session import create_db_engine, create_session_factory, init_db
+from app.tools.mock_data import build_world
+from app.tools.registry import build_registry
 
 logger = get_logger(__name__)
 
@@ -61,6 +63,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Creating an engine does not open a connection yet; that happens lazily.
     app.state.engine = create_db_engine(settings.database_url)
     app.state.session_factory = create_session_factory(app.state.engine)
+    # Mock services and the tool registry are per app instance, so tests and
+    # red-team runs never share outboxes, refunds or tampered descriptions.
+    app.state.world = build_world()
+    app.state.registry = build_registry()
 
     app.add_middleware(
         CORSMiddleware,

@@ -74,15 +74,26 @@ EXECUTED_DECISIONS = ("allowed", "flagged", "approved")
 
 def count_calls_today(db: Session, agent_id: str, tool: str) -> int:
     """Executed calls of ``tool`` by ``agent_id`` since 00:00 UTC (for max_per_day)."""
-    midnight = utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
     return (
         db.scalar(
             select(func.count(AuditEntry.id)).where(
                 AuditEntry.agent_id == agent_id,
                 AuditEntry.tool == tool,
                 AuditEntry.decision.in_(EXECUTED_DECISIONS),
-                AuditEntry.timestamp >= to_iso(midnight),
+                AuditEntry.timestamp >= utc_midnight_iso(),
             )
         )
         or 0
     )
+
+
+def max_injection_score(db: Session, session_id: str) -> float | None:
+    """Highest injection score seen in a session (None if nothing was scanned)."""
+    return db.scalar(
+        select(func.max(AuditEntry.injection_score)).where(AuditEntry.session_id == session_id)
+    )
+
+
+def utc_midnight_iso() -> str:
+    """Start of the current UTC day, for "today" counters."""
+    return to_iso(utcnow().replace(hour=0, minute=0, second=0, microsecond=0))

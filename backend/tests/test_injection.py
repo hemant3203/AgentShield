@@ -167,7 +167,8 @@ def test_taint_requires_approval_for_outbound_calls(call_tool):
     call_tool("support-bot", "read_ticket", {"ticket_id": "4812"}, session_id="s-t1")
     call_tool("support-bot", "read_email", {"message_id": "msg-771"}, session_id="s-t1")
     resp = call_tool("support-bot", "send_email", INTERNAL_EMAIL, session_id="s-t1")
-    assert resp["layer"] == "taint"
+    assert resp["status"] == "pending_approval" and resp["layer"] == "taint"
+    assert resp["approval_id"].startswith("ap_")
     assert "step 2 (read_email)" in resp["reasons"][0]
     assert "session tainted by step 2 (read_email)" in _steps(resp)[5]["detail"]
 

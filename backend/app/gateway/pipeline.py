@@ -26,6 +26,7 @@ recorded with status ``skip``. The red-team ablation runner uses them.
 
 from __future__ import annotations
 
+import json
 import secrets
 import time
 from dataclasses import dataclass, field
@@ -35,8 +36,9 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings
 from app.core.logging import get_logger
-from app.db.models import Agent
+from app.db.models import Agent, Approval, AuditEntry
 from app.db.queries import count_calls_today, latest_policy_version
+from app.gateway.approvals import create_approval
 from app.gateway.audit import append_entry
 from app.gateway.guards.dlp import check_arguments
 from app.gateway.guards.injection import (
@@ -48,6 +50,7 @@ from app.gateway.guards.injection import (
 from app.gateway.notifier import Notifier
 from app.gateway.policy import PolicyEngine, load_policy
 from app.gateway.spotlight import spotlight
+from app.gateway.steps import make_step
 from app.gateway.taint import find_taint, taint_effect
 from app.schemas.common import Step
 from app.schemas.policy import Policy, SimulateResponse
@@ -58,18 +61,8 @@ from app.tools.registry import ToolRegistry, ToolSpec
 
 logger = get_logger(__name__)
 
-STEP_NAMES = {
-    1: "Authenticate",
-    2: "Circuit breaker",
-    3: "Policy engine",
-    4: "Argument guard",
-    5: "Approval gate",
-    6: "Execute tool",
-    7: "Result guard",
-    8: "Audit",
-}
-
 MONITOR_PREFIX = "[monitor] would block: "
+MONITOR_APPROVAL_PREFIX = "[monitor] would require approval: "
 
 # Decision -> the coarse status the agent acts on.
 _STATUS = {
@@ -78,11 +71,6 @@ _STATUS = {
     "approved": "ok",
     "pending": "pending_approval",
 }
-
-
-def make_step(number: int, status: str, detail: str) -> Step:
-    """Build a Step with the fixed name for its number."""
-    return Step(step=number, name=STEP_NAMES[number], status=status, detail=detail)  # type: ignore[arg-type]
 
 
 def status_for(decision: str) -> str:
@@ -290,13 +278,14 @@ class Gateway:
         verdict = pre.verdict
 
         if pre.needs_approval:
-            # The human approval queue arrives in a later commit; until then a
-            # call that needs approval is refused (fail closed, never auto-run).
-            steps[-1] = make_step(
-                5, "fail", f"{steps[-1].detail} · approval gate not available yet"
-            )
-            owasp = "LLM01" if pre.approval_layer == "taint" else "LLM06"
-            verdict = Verdict("blocked", pre.approval_layer, pre.approval_reasons, owasp)
+            # ---- 5. Approval gate ------------------------------------------------
+            if self.settings.enforcement_mode == "monitor":
+                verdict.reasons += [MONITOR_APPROVAL_PREFIX + r for r in pre.approval_reasons]
+                steps[-1] = make_step(5, "warn", f"[monitor] {steps[-1].detail}")
+            elif not self.settings.enable_approvals:
+                steps[-1] = make_step(5, "skip", "disabled")
+            else:
+                return self._hold_for_approval(db, agent, request, session_id, pre, steps, started)
 
         if (
             verdict.decision == "blocked"
@@ -335,7 +324,128 @@ class Gateway:
             audit_result=result if spec is not None and spec.untrusted_output else None,
         )
 
+    def execute_approved(
+        self,
+        db: Session,
+        approval: Approval,
+        agent: Agent,
+        arguments: dict[str, Any],
+        extra_reasons: list[str],
+    ) -> tuple[AuditEntry, Any]:
+        """Run a human-approved call (steps 6-8). Returns (audit entry, result).
+
+        Steps 2-4 were evaluated when the call was requested; re-running the
+        policy here would just ask for approval again.
+        """
+        started = time.perf_counter()
+        checked = f"checked at request time (entry #{approval.request_entry_id})"
+        steps = [
+            make_step(1, "pass", f"{agent.id}, tier {agent.tier}"),
+            make_step(2, "pass", "closed"),
+            make_step(3, "skip", checked),
+            make_step(4, "skip", checked),
+            make_step(5, "pass", f"approved by {approval.decided_by}"),
+        ]
+        reason = f"Approved by {approval.decided_by}" + (
+            f": {approval.note}" if approval.note else ""
+        )
+        verdict = Verdict("approved", "approval", [reason, *extra_reasons])
+        spec = self.registry.get(approval.tool)
+        try:
+            raw = self.registry.execute(approval.tool, self.world, arguments)
+            steps.append(make_step(6, "pass", "executed"))
+        except ToolError as exc:
+            raw = {"error": str(exc)}
+            steps.append(make_step(6, "fail", str(exc)))
+        result, score = self._result_guard(agent, approval.session_id, spec, raw, steps, verdict)
+        # A flagged result is still recorded as the human-approved call; the
+        # injection evidence stays in reasons/score/step 7.
+        verdict.decision, verdict.layer = "approved", "approval"
+        entry = append_entry(
+            db,
+            tool=approval.tool,
+            decision="approved",
+            layer="approval",
+            session_id=approval.session_id,
+            agent_id=agent.id,
+            arguments=arguments,
+            reasons=verdict.reasons,
+            steps=steps,
+            injection_score=score,
+            latency_ms=(time.perf_counter() - started) * 1000,
+            owasp=verdict.owasp,
+            result=result if spec is not None and spec.untrusted_output else None,
+            audit_step=True,
+        )
+        return entry, result
+
+    def poll(self, db: Session, approval: Approval) -> ToolCallResponse:
+        """The agent's view of a held call (``GET /v1/tools/calls/{id}``)."""
+        entry_id = approval.decision_entry_id or approval.request_entry_id
+        entry = db.get(AuditEntry, entry_id) if entry_id else None
+        steps = [Step(**st) for st in json.loads(entry.steps)] if entry else []
+        decision = "pending" if approval.status == "pending" else approval.status
+        result = json.loads(approval.result) if approval.result else None
+        return ToolCallResponse(
+            call_id=entry.id if entry else 0,
+            session_id=approval.session_id,
+            decision=decision,  # type: ignore[arg-type]
+            status=status_for(decision),  # type: ignore[arg-type]
+            layer=(entry.layer if entry else "approval"),  # type: ignore[arg-type]
+            reasons=json.loads(entry.reasons) if entry else [],
+            result=result if approval.status == "approved" else None,
+            injection_score=entry.injection_score if entry else None,
+            approval_id=approval.id,
+            steps=steps,
+        )
+
     # ------------------------------------------------------------------ internals
+
+    def _hold_for_approval(
+        self,
+        db: Session,
+        agent: Agent,
+        request: ToolCallRequest,
+        session_id: str,
+        pre: PreCheck,
+        steps: list[Step],
+        started: float,
+    ) -> ToolCallResponse:
+        """Park the call as an Approval and tell the agent to wait."""
+        approval = create_approval(
+            self,
+            db,
+            agent,
+            session_id,
+            request.tool,
+            pre.arguments,
+            request.reason,
+            pre.approval_reasons,
+        )
+        steps[-1] = make_step(
+            5, "warn", f"{steps[-1].detail} · waiting for a human ({approval.id})"
+        )
+        steps += [
+            make_step(6, "skip", "waiting for approval"),
+            make_step(7, "skip", "waiting for approval"),
+        ]
+        owasp = "LLM01" if pre.approval_layer == "taint" else "LLM06"
+        verdict = Verdict("pending", pre.approval_layer, list(pre.approval_reasons), owasp)
+        # _finish commits the approval together with its audit entry.
+        response = self._finish(
+            db, agent, request, session_id, verdict, steps, started, approval_id=approval.id
+        )
+        approval.request_entry_id = response.call_id
+        db.commit()
+        self.notifier.notify(
+            "approval_requested",
+            f"{agent.id} wants to run {request.tool}: {approval.policy_reason} "
+            f"(approval {approval.id})",
+            agent_id=agent.id,
+            owner=agent.owner,
+            approval_id=approval.id,
+        )
+        return response
 
     @staticmethod
     def _monitor_override(verdict: Verdict, steps: list[Step]) -> Verdict:

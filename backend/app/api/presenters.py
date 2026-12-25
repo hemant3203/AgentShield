@@ -12,10 +12,11 @@ import json
 from sqlalchemy.orm import Session
 
 from app.core.clock import iso_minutes_ago
-from app.db.models import Agent, AuditEntry
+from app.db.models import Agent, Approval, AuditEntry
 from app.db.queries import count_blocked, last_session_id, latest_policy_version
 from app.gateway.policy import load_policy
 from app.schemas.agents import AgentOut, Trifecta
+from app.schemas.approvals import ApprovalOut
 from app.schemas.audit import AuditEvent
 from app.tools.registry import ToolRegistry, compute_trifecta
 
@@ -60,4 +61,27 @@ def audit_event_out(entry: AuditEntry) -> AuditEvent:
         result=entry.result,
         prev_hash=entry.prev_hash,
         hash=entry.hash,
+    )
+
+
+def approval_out(approval: Approval) -> ApprovalOut:
+    """Decode the JSON text columns of an approval into the contract shape."""
+    return ApprovalOut(
+        id=approval.id,
+        created_at=approval.created_at,
+        expires_at=approval.expires_at,
+        agent_id=approval.agent_id,
+        agent_tier=approval.agent_tier,  # type: ignore[arg-type]
+        session_id=approval.session_id,
+        tool=approval.tool,
+        arguments=json.loads(approval.arguments),
+        agent_reason=approval.agent_reason,
+        policy_reason=approval.policy_reason,
+        checks=json.loads(approval.checks),
+        status=approval.status,  # type: ignore[arg-type]
+        decided_by=approval.decided_by,
+        decided_at=approval.decided_at,
+        note=approval.note,
+        result=json.loads(approval.result) if approval.result else None,
+        audit_id=approval.decision_entry_id,
     )

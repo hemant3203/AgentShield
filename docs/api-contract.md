@@ -239,9 +239,11 @@ breaker: { violations: 5, window_min: 10 }
   "checks": [{"ok": true, "text": "No injection found in this session (highest score 0.03)"}],
   "status": "pending",
   "decided_by": null, "decided_at": null, "note": null,
-  "result": null
+  "result": null,
+  "audit_id": null
 }
 ```
+`audit_id` (optional, `int | null`): id of the audit entry written when the approval was decided (`approved`, `denied` or `expired`); `null` while pending.
 
 ### `GET /v1/approvals/{id}` → `Approval`
 ### `POST /v1/approvals/{id}/approve`

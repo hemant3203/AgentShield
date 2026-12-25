@@ -16,20 +16,32 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request, Response
+from fastapi import Depends, FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 
 from app import __version__
-from app.api.routes import health
+from app.api.routes import agents, health
 from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging, get_logger, request_id_ctx
+from app.core.security import require_admin
 from app.db.session import create_db_engine, create_session_factory, init_db
+from app.seed import ensure_tool_pins, seed_demo_data
 from app.tools.mock_data import build_world
 from app.tools.registry import build_registry
 
 logger = get_logger(__name__)
 
 API_PREFIX = "/v1"
+
+
+def _startup(app: FastAPI) -> None:
+    """Create tables, seed demo data (if enabled) and pin tool descriptions."""
+    settings: Settings = app.state.settings
+    init_db(app.state.engine)
+    with app.state.session_factory() as db:
+        if settings.seed_demo_data:
+            seed_demo_data(db, settings.policies_dir)
+        ensure_tool_pins(db, app.state.registry)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -45,7 +57,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         importing ``app.main`` (as tests do) never creates or touches the
         developer's local database file.
         """
-        init_db(app.state.engine)
+        _startup(app)
         logger.info(
             "AgentShield started",
             extra={"env": settings.environment, "mode": settings.enforcement_mode},
@@ -100,7 +112,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         return response
 
+    # Health stays open for Docker/load-balancer probes; everything the
+    # dashboard uses goes behind the (optional) admin token.
     app.include_router(health.router, prefix=API_PREFIX)
+    admin = [Depends(require_admin)]
+    app.include_router(agents.router, prefix=API_PREFIX, dependencies=admin)
     return app
 
 

@@ -1,0 +1,77 @@
+"""Agent registry endpoints (dashboard "Agents & policies" screen)."""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.api.deps import get_db, get_registry
+from app.api.presenters import agent_out
+from app.core.clock import now_iso
+from app.core.logging import get_logger
+from app.core.security import display_prefix, generate_api_key, hash_api_key
+from app.db.models import Agent
+from app.db.queries import add_policy_version
+from app.schemas.agents import AgentCreate, AgentCreated, AgentOut
+from app.seed import default_policy_yaml
+from app.tools.registry import ToolRegistry
+
+logger = get_logger(__name__)
+
+router = APIRouter(prefix="/agents", tags=["agents"])
+
+
+def load_agent(db: Session, agent_id: str) -> Agent:
+    """Fetch an agent or raise 404."""
+    agent = db.get(Agent, agent_id)
+    if agent is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail=f"Agent '{agent_id}' not found")
+    return agent
+
+
+@router.get("", response_model=list[AgentOut])
+def list_agents(
+    db: Session = Depends(get_db), registry: ToolRegistry = Depends(get_registry)
+) -> list[AgentOut]:
+    """All registered agents with their derived risk information."""
+    agents = db.scalars(select(Agent).order_by(Agent.created_at, Agent.id))
+    return [agent_out(db, a, registry) for a in agents]
+
+
+@router.get("/{agent_id}", response_model=AgentOut)
+def get_agent(
+    agent_id: str, db: Session = Depends(get_db), registry: ToolRegistry = Depends(get_registry)
+) -> AgentOut:
+    return agent_out(db, load_agent(db, agent_id), registry)
+
+
+@router.post("", response_model=AgentCreated, status_code=status.HTTP_201_CREATED)
+def register_agent(
+    body: AgentCreate,
+    db: Session = Depends(get_db),
+    registry: ToolRegistry = Depends(get_registry),
+) -> AgentCreated:
+    """Register an agent. The API key is returned once and never stored in clear."""
+    if db.get(Agent, body.id) is not None:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=f"Agent '{body.id}' already exists")
+    api_key = generate_api_key()
+    agent = Agent(
+        id=body.id,
+        name=body.name,
+        owner=body.owner,
+        tier=body.tier,
+        api_key_hash=hash_api_key(api_key),
+        api_key_prefix=display_prefix(api_key),
+        created_at=now_iso(),
+    )
+    db.add(agent)
+    db.flush()
+    # New agents start with a deny-all policy: zero trust until someone
+    # explicitly grants tools.
+    add_policy_version(
+        db, agent.id, default_policy_yaml(agent.id, agent.owner, agent.tier), "system"
+    )
+    db.commit()
+    logger.info("agent registered", extra={"agent_id": agent.id, "tier": agent.tier})
+    return AgentCreated(agent=agent_out(db, agent, registry), api_key=api_key)

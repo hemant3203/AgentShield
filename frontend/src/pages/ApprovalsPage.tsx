@@ -199,7 +199,9 @@ function ApprovalDetail({ approval, onDecided }: ApprovalDetailProps) {
   const [note, setNote] = useState('');
   const [showLower, setShowLower] = useState(false);
   const [lowerAmount, setLowerAmount] = useState('');
-  const [banner, setBanner] = useState<Approval | null>(null);
+  // The decided approval plus the amount actually approved (the lower
+  // override when one was used), shown in the confirmation banner.
+  const [banner, setBanner] = useState<{ approval: Approval; approvedAmount: number | null } | null>(null);
 
   const amount = getAmount(approval.arguments);
   const msLeft = msUntilExpiry(approval, now);
@@ -219,22 +221,24 @@ function ApprovalDetail({ approval, onDecided }: ApprovalDetailProps) {
   const busy = approve.pending || deny.pending;
   const actionError = approve.error ?? deny.error;
 
-  // Validate "approve a lower amount": a positive number strictly below the request.
+  // Validate "approve a lower amount": whole rupees, positive, strictly
+  // below the request. Whole rupees only, so what the approver typed is
+  // exactly what is sent and shown (no hidden paise or rounding).
   const parsedLower = Number(lowerAmount);
   const lowerError =
     lowerAmount === ''
       ? null
-      : !Number.isFinite(parsedLower) || parsedLower <= 0
-        ? 'Enter a positive amount.'
+      : !Number.isInteger(parsedLower) || parsedLower <= 0
+        ? 'Enter a whole number of rupees greater than 0.'
         : amount !== null && parsedLower >= amount
           ? `Must be lower than ${formatInr(amount)}.`
           : null;
 
   const decide = async (kind: 'approve' | 'approve-lower' | 'deny') => {
-    const result =
-      kind === 'deny' ? await deny.run() : await approve.run(kind === 'approve-lower' ? parsedLower : undefined);
+    const override = kind === 'approve-lower' ? parsedLower : undefined;
+    const result = kind === 'deny' ? await deny.run() : await approve.run(override);
     if (result) {
-      setBanner(result);
+      setBanner({ approval: result, approvedAmount: override ?? amount });
       onDecided(result);
     }
   };
@@ -255,7 +259,7 @@ function ApprovalDetail({ approval, onDecided }: ApprovalDetailProps) {
         {statusBadge}
       </div>
 
-      {banner && <DecisionBanner approval={banner} />}
+      {banner && <DecisionBanner approval={banner.approval} approvedAmount={banner.approvedAmount} />}
 
       {amount !== null ? (
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -331,7 +335,8 @@ function ApprovalDetail({ approval, onDecided }: ApprovalDetailProps) {
                   type="number"
                   inputMode="decimal"
                   min={1}
-                  max={amount - 1}
+                  step={1}
+                  max={Math.ceil(amount) - 1}
                   value={lowerAmount}
                   onChange={(e) => setLowerAmount(e.target.value)}
                   aria-invalid={lowerError !== null}
@@ -410,10 +415,14 @@ function Tile({ label, value }: { label: string; value: string }) {
   );
 }
 
-/** Confirmation shown right after this operator decided. */
-function DecisionBanner({ approval }: { approval: Approval }) {
+/**
+ * Confirmation shown right after this operator decided. `approvedAmount` is
+ * the amount the operator approved (the override for "approve a lower
+ * amount"), not the amount the agent originally asked for.
+ */
+function DecisionBanner({ approval, approvedAmount }: { approval: Approval; approvedAmount: number | null }) {
   const approved = approval.status === 'approved';
-  const amount = getAmount(approval.arguments);
+  const amount = approvedAmount;
   return (
     <p role="status" className="rounded-md border-2 border-zinc-900 px-3.5 py-3 font-semibold">
       {approved

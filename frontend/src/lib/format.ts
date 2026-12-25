@@ -11,10 +11,13 @@ const LOCALE = 'en-IN';
 
 const numberFormat = new Intl.NumberFormat(LOCALE);
 
+// Up to 2 decimals (paise) and none when the amount is whole: an approver
+// must see the exact amount that will be paid, never a rounded one.
 const inrFormat = new Intl.NumberFormat(LOCALE, {
   style: 'currency',
   currency: 'INR',
-  maximumFractionDigits: 0,
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 2,
 });
 
 const timeFormat = new Intl.DateTimeFormat(LOCALE, {

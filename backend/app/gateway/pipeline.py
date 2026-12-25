@@ -38,6 +38,7 @@ from app.core.logging import get_logger
 from app.db.models import Agent
 from app.db.queries import count_calls_today, latest_policy_version
 from app.gateway.audit import append_entry
+from app.gateway.guards.dlp import check_arguments
 from app.gateway.policy import PolicyEngine, load_policy
 from app.gateway.spotlight import spotlight
 from app.schemas.common import Step
@@ -184,8 +185,22 @@ class Gateway:
         else:
             steps.append(make_step(3, "skip", "disabled"))
 
-        # ---- 4. Argument guard (DLP) is installed by the DLP commit ------------
-        steps.append(make_step(4, "skip", "not installed"))
+        # ---- 4. Argument guard (DLP) ------------------------------------------
+        # Runs even when the policy already said no, so the replay shows every
+        # reason (e.g. "wrong domain" AND "20 emails in the body"). The call's
+        # layer stays the *first* failing one.
+        if s.enable_dlp:
+            dlp = check_arguments(self.registry.get(tool), arguments, policy.data)
+            if dlp.ok:
+                steps.append(make_step(4, "pass", dlp.detail))
+            else:
+                steps.append(make_step(4, "fail", dlp.detail))
+                if verdict.decision == "blocked":
+                    verdict.reasons.extend(dlp.reasons)
+                else:
+                    verdict = Verdict("blocked", "dlp", list(dlp.reasons), "LLM02")
+        else:
+            steps.append(make_step(4, "skip", "disabled"))
 
         # ---- 5. Approval gate ----------------------------------------------------
         if verdict.decision == "blocked":

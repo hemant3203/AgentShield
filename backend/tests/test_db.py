@@ -109,3 +109,25 @@ def test_prod_refuses_unsafe_settings(overrides, message):
 def test_prod_with_token_and_no_demo_seed_is_accepted():
     s = Settings(environment="prod", admin_token="x", seed_demo_data=False)
     assert s.environment == "prod"
+
+
+# ---- .env lookup (writer review) ---------------------------------------------
+
+
+def test_env_files_include_repo_root_then_backend():
+    from app.core.config import BACKEND_DIR, REPO_DIR
+
+    assert Settings.model_config["env_file"] == (REPO_DIR / ".env", BACKEND_DIR / ".env")
+
+
+def test_env_example_is_readable_by_the_backend(tmp_path):
+    from app.core.config import REPO_DIR
+
+    root_env = tmp_path / ".env"
+    root_env.write_text((REPO_DIR / ".env.example").read_text(encoding="utf-8"), encoding="utf-8")
+    backend_env = tmp_path / "backend.env"
+    backend_env.write_text("AGENTSHIELD_LOG_LEVEL=DEBUG\n", encoding="utf-8")
+    s = Settings(_env_file=(root_env, backend_env))
+    assert s.environment == "dev" and s.enforcement_mode == "enforce"
+    assert s.admin_token in (None, "")  # empty value with an inline comment
+    assert s.log_level == "DEBUG"  # backend/.env overrides the root file

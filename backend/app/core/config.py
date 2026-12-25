@@ -1,8 +1,11 @@
 """Application settings.
 
-All configuration comes from environment variables (or a local ``.env`` file),
-so the same image runs in development, Docker and the cloud. Every variable is
-prefixed with ``AGENTSHIELD_`` to avoid clashing with other services.
+All configuration comes from environment variables, so the same image runs in
+development, Docker and the cloud. Locally they can also come from ``.env``
+files: the repository root ``.env`` (described by ``.env.example`` and shared
+with docker compose) and then ``backend/.env``, which wins over the root file.
+Real environment variables win over both. Every variable is prefixed with
+``AGENTSHIELD_`` to avoid clashing with other services.
 
 Example::
 
@@ -20,6 +23,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # backend/ folder, used to resolve default paths independent of the working dir
 BACKEND_DIR = Path(__file__).resolve().parents[2]
+REPO_DIR = BACKEND_DIR.parent
 
 
 class Settings(BaseSettings):
@@ -27,7 +31,10 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(
         env_prefix="AGENTSHIELD_",
-        env_file=".env",
+        # Root .env first (shared with docker compose, see .env.example), then
+        # backend/.env, which wins if both set a value. Absolute paths, so it
+        # works from any working directory; real env vars override both.
+        env_file=(REPO_DIR / ".env", BACKEND_DIR / ".env"),
         env_file_encoding="utf-8",
         extra="ignore",
     )

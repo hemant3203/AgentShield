@@ -1,0 +1,60 @@
+# =============================================================================
+# AgentShield local stack
+#
+#   docker compose up --build
+#
+#   Dashboard  http://localhost:8780
+#   Gateway    http://localhost:8700/v1/health   (API docs: /docs)
+#   Postgres   localhost:5442   (non-default host port to avoid clashing with a
+#                                local Postgres already on 5432)
+#
+# Host ports come from .env (see .env.example) so they can be changed without
+# editing this file if they clash with another container on your machine.
+# =============================================================================
+
+name: agentshield
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-agentshield}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-agentshield}
+      POSTGRES_DB: ${POSTGRES_DB:-agentshield}
+    ports:
+      - "${DB_HOST_PORT:-5442}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-agentshield} -d ${POSTGRES_DB:-agentshield}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  backend:
+    build: ./backend
+    environment:
+      AGENTSHIELD_ENVIRONMENT: ${AGENTSHIELD_ENVIRONMENT:-dev}
+      AGENTSHIELD_LOG_JSON: "true"
+      AGENTSHIELD_LOG_LEVEL: ${AGENTSHIELD_LOG_LEVEL:-INFO}
+      AGENTSHIELD_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-agentshield}:${POSTGRES_PASSWORD:-agentshield}@db:5432/${POSTGRES_DB:-agentshield}
+      AGENTSHIELD_ENFORCEMENT_MODE: ${AGENTSHIELD_ENFORCEMENT_MODE:-enforce}
+      AGENTSHIELD_SEED_DEMO_DATA: ${AGENTSHIELD_SEED_DEMO_DATA:-true}
+      AGENTSHIELD_ADMIN_TOKEN: ${AGENTSHIELD_ADMIN_TOKEN:-}
+      AGENTSHIELD_SLACK_WEBHOOK_URL: ${AGENTSHIELD_SLACK_WEBHOOK_URL:-}
+      AGENTSHIELD_CORS_ORIGINS: '["http://localhost:${FRONTEND_HOST_PORT:-8780}","http://localhost:5180"]'
+    ports:
+      - "${BACKEND_HOST_PORT:-8700}:8700"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  frontend:
+    build: ./frontend
+    ports:
+      - "${FRONTEND_HOST_PORT:-8780}:80"
+    depends_on:
+      - backend
+
+volumes:
+  pgdata:

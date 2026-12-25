@@ -5,7 +5,8 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    # Feature/fix branches get CI on every push, before a PR is even opened.
+    branches: [main, "feature/**", "fix/**"]
   pull_request:
 
 jobs:

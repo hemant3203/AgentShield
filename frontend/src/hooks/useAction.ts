@@ -18,7 +18,10 @@ export interface UseActionResult<Args extends unknown[], R> {
   data: R | undefined;
   pending: boolean;
   error: ApiError | null;
-  /** Clear a previous error, e.g. when the user edits the form again. */
+  /**
+   * Forget the last error and result, e.g. when the user edits the form
+   * again, or to drop a secret (the one-time API key) from memory.
+   */
   reset: () => void;
 }
 
@@ -49,7 +52,10 @@ export function useAction<Args extends unknown[], R>(
     }
   }, []);
 
-  const reset = useCallback(() => setError(null), []);
+  const reset = useCallback(() => {
+    setError(null);
+    setData(undefined);
+  }, []);
 
   return { run, data, pending, error, reset };
 }

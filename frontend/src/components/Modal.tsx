@@ -5,9 +5,15 @@
  * - role="dialog" + aria-modal + aria-labelledby for screen readers
  * - Escape and a click on the backdrop close it (unless `dismissible` is
  *   false, e.g. while the one-time API key is displayed)
- * - focus moves into the dialog on open and back to the trigger on close
+ * - focus moves into the dialog on open, Tab / Shift+Tab cycle inside it
+ *   (focus trap, so keyboard users cannot end up behind the overlay), and
+ *   focus returns to the element that opened it on close
  */
 import { useEffect, useId, useRef, type ReactNode } from 'react';
+
+/** Elements that can receive keyboard focus inside the dialog. */
+const FOCUSABLE =
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 interface ModalProps {
   open: boolean;
@@ -38,15 +44,38 @@ export default function Modal({ open, title, onClose, children, footer, dismissi
       return undefined;
     }
     const previouslyFocused = document.activeElement as HTMLElement | null;
+    const focusables = () => Array.from(panelRef.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? []);
+
     // Focus the first form field or button inside the dialog.
-    const first = panelRef.current?.querySelector<HTMLElement>(
-      'input, textarea, select, button:not([disabled]), [href]',
-    );
-    (first ?? panelRef.current)?.focus();
+    (focusables()[0] ?? panelRef.current)?.focus();
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && dismissibleRef.current) {
         onCloseRef.current();
+        return;
+      }
+      if (event.key !== 'Tab') {
+        return;
+      }
+      // Focus trap: wrap from the last element to the first (and back with
+      // Shift+Tab). The list is read on every Tab because buttons get
+      // enabled/disabled while the dialog is open.
+      const items = focusables();
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (!first || !last) {
+        event.preventDefault();
+        panelRef.current?.focus();
+        return;
+      }
+      const active = document.activeElement;
+      const inside = active instanceof Node && panelRef.current?.contains(active);
+      if (event.shiftKey && (active === first || !inside)) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && (active === last || !inside)) {
+        event.preventDefault();
+        first.focus();
       }
     };
     document.addEventListener('keydown', onKeyDown);

@@ -102,6 +102,8 @@ export default function OverviewPage() {
       />
 
       <ConfirmDialog
+        // key: remount on each open so the reason field starts from the default again.
+        key={confirmOpen ? 'open' : 'closed'}
         open={confirmOpen}
         title="Freeze all agents?"
         message={

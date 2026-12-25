@@ -40,6 +40,8 @@ export default function RegisterAgentModal({ open, onClose, onRegistered }: Regi
   const idInvalid = form.id !== '' && !ID_PATTERN.test(form.id);
   const canSubmit = ID_PATTERN.test(form.id) && form.name.trim() !== '' && form.owner.trim() !== '';
 
+  // Called on every close: drops the one-time API key from component state
+  // AND from useAction's last result, so it does not linger in memory.
   const reset = () => {
     setForm({ id: '', name: '', owner: '', tier: 'T1' });
     setCreated(null);
@@ -78,6 +80,9 @@ export default function RegisterAgentModal({ open, onClose, onRegistered }: Regi
   if (created) {
     return (
       <Modal
+        // Distinct keys: the form dialog unmounts (returning focus) and the
+        // key dialog mounts fresh, so focus moves into the new step.
+        key="key-step"
         open={open}
         title={`${created.agent.id} registered`}
         onClose={close}
@@ -109,7 +114,7 @@ export default function RegisterAgentModal({ open, onClose, onRegistered }: Regi
   }
 
   return (
-    <Modal open={open} title="Register agent" onClose={close} dismissible={!create.pending}>
+    <Modal key="form-step" open={open} title="Register agent" onClose={close} dismissible={!create.pending}>
       <form id="register-agent" onSubmit={(e) => void submit(e)} className="flex flex-col gap-3">
         <label className="flex flex-col gap-1.5 text-[13px] font-semibold">
           Agent id

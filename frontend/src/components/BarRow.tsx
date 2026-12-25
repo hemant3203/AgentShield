@@ -5,8 +5,8 @@
  * - layout "stacked": label and value on one line, 8px bar underneath
  * - layout "inline":  label | bar | value on one line, 12px bar
  *
- * The bar is decorative; the number is always printed as text, and the row
- * gets an aria-label so screen readers hear "Policy engine: 18".
+ * The bar itself is hidden from screen readers (aria-hidden); the label and
+ * the number are plain text, so they are read as "Policy engine 18".
  */
 interface BarRowProps {
   label: string;
@@ -22,7 +22,7 @@ export default function BarRow({ label, value, max, layout = 'stacked' }: BarRow
 
   if (layout === 'inline') {
     return (
-      <div className="flex items-center gap-2.5" aria-label={`${label}: ${value}`}>
+      <div className="flex items-center gap-2.5">
         <span className="w-40 shrink-0 truncate sm:w-56" title={label}>{label}</span>
         <div className="h-3 flex-1 rounded-sm bg-zinc-200" aria-hidden="true">
           <div className="h-3 rounded-sm bg-zinc-700" style={{ width: `${pct}%` }} />
@@ -33,7 +33,7 @@ export default function BarRow({ label, value, max, layout = 'stacked' }: BarRow
   }
 
   return (
-    <div aria-label={`${label}: ${value}`}>
+    <div>
       <div className="flex justify-between">
         <span>{label}</span>
         <b>{value}</b>

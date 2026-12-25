@@ -1,0 +1,17 @@
+# Keep the Docker build context small and free of local state.
+# Dependencies are installed inside the image with `npm ci`.
+node_modules
+dist
+*.tsbuildinfo
+npm-debug.log*
+
+# Local environment files may hold secrets; only the example is needed.
+.env
+.env.*
+!.env.example
+
+# Not needed to build the image.
+Dockerfile
+.dockerignore
+.vscode
+.idea

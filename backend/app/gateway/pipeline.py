@@ -40,6 +40,7 @@ from app.db.models import Agent, Approval, AuditEntry
 from app.db.queries import count_calls_today, latest_policy_version
 from app.gateway.approvals import create_approval
 from app.gateway.audit import append_entry
+from app.gateway.breaker import breaker_limits, count_violations, trip_if_needed
 from app.gateway.guards.dlp import check_arguments
 from app.gateway.guards.injection import (
     InjectionGuard,
@@ -153,13 +154,23 @@ class Gateway:
         verdict = Verdict()
 
         # ---- 2. Circuit breaker ------------------------------------------------
-        if s.enable_breaker and agent.status == "frozen":
+        # A frozen agent is always blocked, even with auto-tripping disabled:
+        # the manual kill switch must never be a toggle away from useless.
+        if agent.status == "frozen":
             steps.append(make_step(2, "fail", f"open: agent frozen ({agent.frozen_reason or ''})"))
-            verdict = Verdict("blocked", "breaker", ["Agent is frozen"], "LLM06")
+            reason = (
+                f"Agent is frozen: {agent.frozen_reason}"
+                if agent.frozen_reason
+                else "Agent is frozen"
+            )
+            verdict = Verdict("blocked", "breaker", [reason], "LLM06")
             return PreCheck(steps, verdict, arguments, frozen=True)
-        steps.append(
-            make_step(2, "pass", "closed") if s.enable_breaker else make_step(2, "skip", "disabled")
-        )
+        if s.enable_breaker:
+            limit, window = breaker_limits(policy, s)
+            count = count_violations(db, agent.id, window)
+            steps.append(make_step(2, "pass", f"closed ({count}/{limit})"))
+        else:
+            steps.append(make_step(2, "skip", "disabled"))
 
         # ---- 3. Policy engine --------------------------------------------------
         args = dict(arguments)
@@ -296,7 +307,11 @@ class Gateway:
 
         if verdict.decision == "blocked":
             steps += [make_step(6, "skip", "not run"), make_step(7, "skip", "not run")]
-            return self._finish(db, agent, request, session_id, verdict, steps, started)
+            response = self._finish(db, agent, request, session_id, verdict, steps, started)
+            if self.settings.enable_breaker and not pre.frozen:
+                # Counted after the audit write, so this block is included.
+                trip_if_needed(db, agent, policy, self.settings, self.notifier)
+            return response
 
         # ---- 6. Execute tool -------------------------------------------------------
         spec = self.registry.get(tool)

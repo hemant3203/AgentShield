@@ -47,3 +47,16 @@ class AgentCreated(BaseModel):
     agent: AgentOut
     # Shown exactly once; only its SHA-256 is stored.
     api_key: str
+
+
+class FreezeRequest(BaseModel):
+    reason: str = Field(default="manual kill switch", min_length=1, max_length=500)
+    actor: str = Field(default="dashboard", min_length=1, max_length=128)
+
+
+class UnfreezeRequest(BaseModel):
+    actor: str = Field(default="dashboard", min_length=1, max_length=128)
+
+
+class FreezeAllResponse(BaseModel):
+    frozen: list[str]

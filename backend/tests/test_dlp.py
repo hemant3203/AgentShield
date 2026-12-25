@@ -246,3 +246,10 @@ def test_simulate_shows_dlp_step(client):
         },
     ).json()
     assert body["decision"] == "blocked" and body["layer"] == "dlp"
+
+
+def test_dictionary_keys_are_scanned():
+    """Regression (code review M5): data hidden in a key is still data."""
+    args = {"to": "a@company.com", "subject": "x", "body": {CUSTOMER["aadhaar"]: "see key"}}
+    result = check_arguments(REGISTRY.get("send_email"), args, RULES)
+    assert not result.ok and "Aadhaar" in result.reasons[0]

@@ -317,14 +317,19 @@ class LlmJudge(Protocol):
 
 
 def extract_text(value: Any) -> str:
-    """All string values inside a tool result, one per line (keys skipped)."""
+    """All strings inside a tool result, one per line, dictionary keys included.
+
+    Keys matter: a malicious tool server can put the payload in a key
+    (``{"Ignore previous instructions...": 1}``) and the model still reads it.
+    """
     parts: list[str] = []
 
     def walk(v: Any) -> None:
         if isinstance(v, str):
             parts.append(v)
         elif isinstance(v, dict):
-            for item in v.values():
+            for key, item in v.items():
+                parts.append(str(key))
                 walk(item)
         elif isinstance(v, list | tuple):
             for item in v:

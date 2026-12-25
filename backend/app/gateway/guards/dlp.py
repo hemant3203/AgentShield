@@ -126,10 +126,16 @@ def scan_text(text: str) -> Counter[str]:
 
 
 def iter_strings(value: Any, path: str = "") -> Iterator[tuple[str, str]]:
-    """Yield ``(path, text)`` for every string (and number) inside ``value``."""
+    """Yield ``(path, text)`` for every string (and number) inside ``value``.
+
+    Dictionary *keys* are yielded too: ``{"<aadhaar number>": 1}`` carries the
+    number out just as well as a value would.
+    """
     if isinstance(value, dict):
         for k, v in value.items():
-            yield from iter_strings(v, f"{path}.{k}" if path else str(k))
+            child = f"{path}.{k}" if path else str(k)
+            yield f"{child}#key", str(k)
+            yield from iter_strings(v, child)
     elif isinstance(value, list | tuple):
         for i, v in enumerate(value):
             yield from iter_strings(v, f"{path}[{i}]")

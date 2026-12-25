@@ -20,12 +20,12 @@ from fastapi import Depends, FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 
 from app import __version__
-from app.api.routes import agents, audit, health, policy
+from app.api.routes import agents, audit, health, policy, tools
 from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging, get_logger, request_id_ctx
 from app.core.security import require_admin
 from app.db.session import create_db_engine, create_session_factory, init_db
-from app.gateway.policy import PolicyEngine
+from app.gateway.pipeline import Gateway
 from app.seed import ensure_tool_pins, seed_demo_data
 from app.tools.mock_data import build_world
 from app.tools.registry import build_registry
@@ -80,8 +80,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # red-team runs never share outboxes, refunds or tampered descriptions.
     app.state.world = build_world()
     app.state.registry = build_registry()
-    # Owns the in-memory rate-limit windows for this app instance.
-    app.state.policy_engine = PolicyEngine()
+    # The pipeline and its stateful parts (rate-limit windows, ...) are per app.
+    app.state.gateway = Gateway(settings, app.state.registry, app.state.world)
+    app.state.policy_engine = app.state.gateway.policy_engine
 
     app.add_middleware(
         CORSMiddleware,
@@ -118,6 +119,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Health stays open for Docker/load-balancer probes; everything the
     # dashboard uses goes behind the (optional) admin token.
     app.include_router(health.router, prefix=API_PREFIX)
+    # Agent-facing endpoints authenticate with the agent's API key instead.
+    app.include_router(tools.agent_router, prefix=API_PREFIX)
     admin = [Depends(require_admin)]
     app.include_router(agents.router, prefix=API_PREFIX, dependencies=admin)
     app.include_router(policy.router, prefix=API_PREFIX, dependencies=admin)

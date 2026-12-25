@@ -6,17 +6,17 @@ so the dashboard can always show who changed what and when.
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_db, get_registry
+from app.api.deps import get_db, get_gateway, get_registry
 from app.api.routes.agents import load_agent
 from app.core.logging import get_logger
 from app.db.models import PolicyVersion
-from app.db.queries import add_policy_version, count_calls_today, latest_policy_version
+from app.db.queries import add_policy_version, latest_policy_version
 from app.gateway.audit import record_admin_event
+from app.gateway.pipeline import Gateway
 from app.gateway.policy import PolicyError, load_policy, parse_policy
-from app.schemas.common import Step
 from app.schemas.policy import PolicyOut, PolicyUpdate, SimulateRequest, SimulateResponse
 from app.tools.registry import ToolRegistry
 
@@ -83,42 +83,11 @@ def update_policy(
 
 @router.post("/policy/simulate", response_model=SimulateResponse)
 def simulate(
-    body: SimulateRequest, request: Request, db: Session = Depends(get_db)
+    body: SimulateRequest,
+    db: Session = Depends(get_db),
+    gateway: Gateway = Depends(get_gateway),
 ) -> SimulateResponse:
-    """Dry run of steps 2-5: nothing executes and nothing is audited."""
+    """Dry run of steps 2-5 through the real pipeline code: nothing executes,
+    nothing is audited and the rate limit is not consumed."""
     agent = load_agent(db, body.agent_id)
-    policy = load_policy(_active_row(db, agent.id).yaml)
-    steps: list[Step] = []
-
-    if agent.status == "frozen":
-        steps.append(Step(step=2, name="Circuit breaker", status="fail", detail="agent is frozen"))
-        return SimulateResponse(
-            decision="blocked", layer="breaker", reasons=["Agent is frozen"], steps=steps
-        )
-    steps.append(Step(step=2, name="Circuit breaker", status="pass", detail="closed"))
-
-    result = request.app.state.policy_engine.evaluate(
-        agent.id,
-        policy,
-        body.tool,
-        body.arguments,
-        calls_today=count_calls_today(db, agent.id, body.tool),
-        dry_run=True,
-    )
-    if result.effect == "deny":
-        steps.append(Step(step=3, name="Policy engine", status="fail", detail=result.detail))
-        return SimulateResponse(
-            decision="blocked", layer="policy", reasons=result.reasons, steps=steps
-        )
-    status_ = "warn" if result.effect == "approve" else "pass"
-    steps.append(Step(step=3, name="Policy engine", status=status_, detail=result.detail))
-    steps.append(Step(step=4, name="Argument guard", status="skip", detail="not configured"))
-    if result.effect == "approve":
-        steps.append(
-            Step(step=5, name="Approval gate", status="warn", detail="would wait for a human")
-        )
-        return SimulateResponse(
-            decision="pending", layer="approval", reasons=result.reasons, steps=steps
-        )
-    steps.append(Step(step=5, name="Approval gate", status="skip", detail="not required"))
-    return SimulateResponse(decision="allowed", layer="none", reasons=result.reasons, steps=steps)
+    return gateway.simulate(db, agent, body.tool, body.arguments)

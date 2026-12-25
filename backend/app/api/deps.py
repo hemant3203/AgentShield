@@ -10,10 +10,11 @@ from fastapi import Request
 
 from app.core.config import Settings
 from app.db.session import get_db  # re-exported for route modules
+from app.gateway.pipeline import Gateway
 from app.tools.mock_data import MockWorld
 from app.tools.registry import ToolRegistry
 
-__all__ = ["get_db", "get_registry", "get_settings_dep", "get_world"]
+__all__ = ["get_db", "get_gateway", "get_registry", "get_settings_dep", "get_world"]
 
 
 def get_settings_dep(request: Request) -> Settings:
@@ -26,3 +27,7 @@ def get_registry(request: Request) -> ToolRegistry:
 
 def get_world(request: Request) -> MockWorld:
     return request.app.state.world
+
+
+def get_gateway(request: Request) -> Gateway:
+    return request.app.state.gateway

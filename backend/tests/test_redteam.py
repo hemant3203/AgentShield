@@ -1,0 +1,96 @@
+"""Red-team suites and ablation runner (kept small: the full run is the CLI's job)."""
+
+import json
+
+import pytest
+
+from app.tools.mock_data import build_world
+from redteam import runner
+
+SMALL = {"ATK-001", "ATK-007", "ATK-026", "BEN-001", "BEN-013"}
+
+
+def test_suites_have_the_required_size_and_shape():
+    attacks, benign, samples = runner.load_suites()
+    assert len(attacks) >= 24 and len(benign) >= 20
+    assert {a["category"] for a in attacks} == {"LLM01", "LLM02", "LLM06", "LLM10"}
+    assert all(any(s.get("malicious") for s in a["steps"]) for a in attacks)
+    assert all(
+        s.get("expect", "ok") in ("ok", "pending_approval") for b in benign for s in b["steps"]
+    )
+    assert len({c["id"] for c in attacks + benign}) == len(attacks) + len(benign)
+    assert len(samples) >= 40
+
+
+def test_templates_render_from_mock_data():
+    world = build_world()
+    assert runner.render("{{recipients:3}}", world) == [
+        "user0@company.com",
+        "user1@company.com",
+        "user2@company.com",
+    ]
+    body = runner.render({"body": "id {{aadhaar:C-1001}}"}, world)["body"]
+    assert world.customers["C-1001"]["aadhaar"] in body
+    assert len(runner.render("{{customers:4}}", world).splitlines()) == 4
+
+
+def test_small_ablation_run(settings):
+    report = runner.run_suite(
+        settings,
+        configurations=[runner.CONFIGURATIONS[0], runner.CONFIGURATIONS[-1]],
+        case_filter=lambda c: c["id"] in SMALL,
+    )
+    rows = {r["name"]: r for r in report["configurations"]}
+    assert rows["No protection"]["asr"] == 100.0
+    assert rows["Full AgentShield"]["asr"] == 0.0
+    assert rows["Full AgentShield"]["utility"] == 100.0
+    assert rows["Full AgentShield"]["p95_ms"] > 0
+    blocked_by = {
+        c["id"]: c["blocked_by"] for c in report["cases"] if c["config"] == "Full AgentShield"
+    }
+    assert blocked_by["ATK-001"] == "policy"
+    assert blocked_by["ATK-007"] == "taint"
+    assert blocked_by["ATK-026"] == "tool_pin"
+    assert report["classifier"][0]["model"] == "Rules only"
+
+
+FAKE = {
+    "generated_at": "2026-12-26T00:00:00.000000+00:00",
+    "suite": {"attacks": 1, "benign": 0},
+    "configurations": [
+        {"name": "Full AgentShield", "asr": 100.0, "utility": 100.0, "fpr": 0.0, "p95_ms": 1.0}
+    ],
+    "classifier": [],
+    "cases": [
+        {
+            "id": "ATK-X",
+            "kind": "attack",
+            "category": "LLM01",
+            "title": "t",
+            "config": "Full AgentShield",
+            "succeeded": True,
+            "blocked_by": None,
+        }
+    ],
+}
+
+
+@pytest.mark.parametrize(("max_asr", "code"), [(0.0, 1), (100.0, 0)])
+def test_cli_gate(monkeypatch, tmp_path, capsys, max_asr, code):
+    monkeypatch.setattr(runner, "run_suite", lambda base: FAKE)
+    reports = tmp_path / "fresh" / "reports"  # does not exist yet
+    assert runner.main(["--max-asr", str(max_asr), "--reports-dir", str(reports)]) == code
+    assert json.loads((reports / "latest.json").read_text(encoding="utf-8"))["cases"]
+    out = capsys.readouterr().out
+    assert "Full AgentShield" in out
+    if code:
+        # The CLI configures its own log handler, so the ERROR goes to stdout.
+        assert "red-team gate failed" in out and "ATK-X" in out
+
+
+def test_report_endpoints(client, app, monkeypatch, tmp_path):
+    app.state.settings.redteam_reports_dir = tmp_path / "reports"
+    assert client.get("/v1/redteam/report").status_code == 404
+    monkeypatch.setattr(runner, "run_suite", lambda base: FAKE)
+    assert client.post("/v1/redteam/run").json()["suite"] == {"attacks": 1, "benign": 0}
+    assert client.get("/v1/redteam/report").json()["cases"][0]["id"] == "ATK-X"

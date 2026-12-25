@@ -43,6 +43,8 @@ class Settings(BaseSettings):
     # SQLite by default so the backend runs with zero setup; Docker uses Postgres.
     database_url: str = f"sqlite:///{(BACKEND_DIR / 'agentshield.db').as_posix()}"
     policies_dir: Path = BACKEND_DIR / "policies"
+    # Where the red-team runner writes latest.json (gitignored).
+    redteam_reports_dir: Path = BACKEND_DIR / "redteam" / "reports"
     seed_demo_data: bool = True
 
     # ---- HTTP ---------------------------------------------------------------

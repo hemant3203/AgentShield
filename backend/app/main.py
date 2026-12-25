@@ -27,6 +27,7 @@ from app.api.routes import (
     events,
     health,
     policy,
+    redteam,
     sessions,
     stats,
     tools,
@@ -55,10 +56,15 @@ def _startup(app: FastAPI) -> None:
         ensure_tool_pins(db, app.state.registry)
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
-    """Build the FastAPI app. Pass ``settings`` to override the environment."""
+def create_app(settings: Settings | None = None, *, configure_logs: bool = True) -> FastAPI:
+    """Build the FastAPI app. Pass ``settings`` to override the environment.
+
+    ``configure_logs=False`` leaves global logging untouched; the red-team
+    runner uses it to build throw-away apps inside a running server.
+    """
     settings = settings or get_settings()
-    configure_logging(settings.log_level, settings.log_json)
+    if configure_logs:
+        configure_logging(settings.log_level, settings.log_json)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -140,6 +146,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(stats.router, prefix=API_PREFIX, dependencies=admin)
     app.include_router(events.router, prefix=API_PREFIX, dependencies=admin)
     app.include_router(sessions.router, prefix=API_PREFIX, dependencies=admin)
+    app.include_router(redteam.router, prefix=API_PREFIX, dependencies=admin)
     if settings.environment in ("dev", "test"):
         # The rug-pull simulator must never exist in production.
         app.include_router(tools.dev_router, prefix=API_PREFIX, dependencies=admin)

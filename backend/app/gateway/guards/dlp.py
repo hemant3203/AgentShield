@@ -125,6 +125,56 @@ def scan_text(text: str) -> Counter[str]:
     return counts
 
 
+# Government ids, cards and credentials: never stored in clear anywhere.
+SECRET_TYPES = frozenset({"aadhaar", "pan", "credit_card", "api_key", "jwt"})
+ALL_TYPES = frozenset(det.name for det in DETECTORS)
+
+
+def redact_text(text: str, types: frozenset[str] = ALL_TYPES) -> str:
+    """Replace detected values of ``types`` with ``[REDACTED:<type>]``.
+
+    Uses the same detectors (and checksums) as :func:`scan_text`, in the
+    same priority order, so what DLP counts is exactly what gets redacted.
+    """
+    out = text
+    for det in DETECTORS:
+        if det.name not in types:
+            continue
+
+        def _mask(match: re.Match[str], det: Detector = det) -> str:
+            if det.validate(match.group(0)):
+                return f"[REDACTED:{det.name}]"
+            return match.group(0)
+
+        out = det.pattern.sub(_mask, out)
+    return out
+
+
+def redact_arguments(value: Any, *, _top_key: str | None = None) -> Any:
+    """Copy of tool arguments with sensitive values redacted (for the audit log).
+
+    Recipient fields (to/cc/bcc) keep their email addresses: *where* data
+    was being sent is the evidence. Everything else loses emails and phone
+    numbers too, and secrets are redacted everywhere, keys included.
+    """
+    types = SECRET_TYPES if _top_key in RECIPIENT_KEYS else ALL_TYPES
+    if isinstance(value, dict):
+        return {
+            redact_text(str(k), types): redact_arguments(
+                v, _top_key=str(k) if _top_key is None else _top_key
+            )
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [redact_arguments(v, _top_key=_top_key) for v in value]
+    if isinstance(value, str):
+        return redact_text(value, types)
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        redacted = redact_text(str(value), SECRET_TYPES)
+        return value if redacted == str(value) else redacted
+    return value
+
+
 def iter_strings(value: Any, path: str = "") -> Iterator[tuple[str, str]]:
     """Yield ``(path, text)`` for every string (and number) inside ``value``.
 

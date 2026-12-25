@@ -54,6 +54,7 @@ from sqlalchemy.orm import Session
 from app.core.clock import now_iso
 from app.core.logging import get_logger
 from app.db.models import AuditEntry
+from app.gateway.guards.dlp import SECRET_TYPES, redact_arguments, redact_text
 from app.schemas.common import Step
 
 logger = get_logger(__name__)
@@ -166,7 +167,9 @@ def append_entry(
             session_id=session_id,
             agent_id=agent_id,
             tool=tool,
-            arguments=canonical_json(arguments or {}),
+            # Personal data and secrets never enter the (append-only, widely
+            # read) audit log in clear; DLP findings keep only types/counts.
+            arguments=canonical_json(redact_arguments(arguments or {})),
             decision=decision,
             layer=layer,
             reasons=canonical_json(reasons or []),
@@ -174,7 +177,9 @@ def append_entry(
             injection_score=_round(injection_score, 4),
             latency_ms=_round(latency_ms, 2),
             owasp=owasp,
-            result=truncate_result(result),
+            # Tool output is evidence (the poisoned email must stay readable),
+            # so only government ids, cards and credentials are redacted here.
+            result=truncate_result(redact_text(result, SECRET_TYPES) if result else result),
             prev_hash=head.hash if head else GENESIS_HASH,
         )
         entry.hash = compute_hash(_entry_fields(entry), hmac_key(db))

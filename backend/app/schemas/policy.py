@@ -8,6 +8,7 @@ access.
 
 from __future__ import annotations
 
+import re
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt, field_validator, model_validator
@@ -21,6 +22,9 @@ class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+_DOMAIN_ENTRY = re.compile(r"^(\*\.|@)?[a-z0-9-]+(\.[a-z0-9-]+)*\.?$")
+
+
 class ToolLimits(_Strict):
     """Per-tool limits. Each key is optional; unknown keys are an error."""
 
@@ -31,6 +35,16 @@ class ToolLimits(_Strict):
     max_amount: float | None = Field(default=None, gt=0)
     approval_over_amount: float | None = Field(default=None, ge=0)
     max_per_day: PositiveInt | None = None
+
+    @field_validator("only_domains")
+    @classmethod
+    def _plain_domains(cls, value: list[str] | None) -> list[str] | None:
+        # "" or "*" would read as "anything goes"; only real domain names
+        # (optionally "@company.com" or "*.company.com") are accepted.
+        for entry in value or []:
+            if not _DOMAIN_ENTRY.match(entry.strip().lower()):
+                raise ValueError(f"'{entry}' is not a domain name (wildcards are not allowed)")
+        return value
 
 
 class RateLimit(_Strict):

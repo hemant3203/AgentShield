@@ -419,3 +419,62 @@ def test_nan_string_refund_never_executes(call_tool, app):
     )
     assert resp["decision"] == "blocked" and resp["layer"] == "policy"
     assert app.state.world.refunds == []
+
+
+# ---------------------------------------------------------------------------
+# Regression: URL host parsing bypasses (code review S3)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://evil.com\\@docs.company.com/",  # urlsplit says docs, browsers say evil
+        "https://evil.com\\.docs.company.com/",
+        "https://docs.company.com@evil.com/",  # userinfo
+        "https://user@docs.company.com/",
+        "https://docs.company.com%2eevil.com/",  # percent-encoded host
+        "https://docs%2ecompany.com/",
+        "ftp://docs.company.com/file",
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "https://docs.company.c\u043em/",  # Cyrillic look-alike
+        "https://docs.company.com:99999/",  # malformed port
+        "https:///nohost",
+    ],
+)
+def test_ambiguous_urls_are_denied(url):
+    research = _load("research-agent")
+    assert evaluate_policy(research, "fetch_url", {"url": url}).effect == "deny"
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["HTTPS://DOCS.COMPANY.COM/guides", "https://docs.company.com./x", "http://status.company.com"],
+)
+def test_plain_urls_still_allowed(url):
+    research = _load("research-agent")
+    assert evaluate_policy(research, "fetch_url", {"url": url}).effect == "allow"
+
+
+@pytest.mark.parametrize("entry", ["", "*", "*.", "evil.com/path", "a b.com", "*.*.com"])
+def test_only_domains_rejects_wildcards_and_junk(entry):
+    yaml_text = (
+        "agent: a\nallow_tools: [fetch_url]\nlimits:\n"
+        f'  fetch_url: {{ only_domains: ["{entry}"] }}\n'
+    )
+    with pytest.raises(PolicyError):
+        parse_policy(yaml_text, known_tools=KNOWN_TOOLS)
+
+
+@pytest.mark.parametrize("entry", ["company.com", "@company.com", "*.company.com"])
+def test_only_domains_accepts_plain_domains(entry):
+    yaml_text = (
+        "agent: a\nallow_tools: [send_email]\nlimits:\n"
+        f'  send_email: {{ only_domains: ["{entry}"] }}\n'
+    )
+    policy = parse_policy(yaml_text, known_tools=KNOWN_TOOLS)
+    ok = evaluate_policy(
+        policy, "send_email", {"to": "a@sales.company.com", "subject": "s", "body": "b"}
+    )
+    assert ok.effect == "allow"

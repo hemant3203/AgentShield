@@ -20,8 +20,10 @@ single gateway process; running several replicas needs a shared store
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import math
+import re
 import threading
 import time
 from collections import deque
@@ -207,8 +209,63 @@ def _rule(tool: str, key: str, value: Any) -> str:
     return f"{tool}: {{ {key}: {_flow(value)} }}"
 
 
+_HOST_CHARS = re.compile(r"^[a-z0-9.-]+$")
+
+
+def normalize_host(host: str) -> str | None:
+    """Lower-case, IDNA-encoded host, or None if it is not a plain DNS name/IP.
+
+    Internationalised look-alikes (``docs.company.cоm`` with a Cyrillic "о")
+    become ``xn--`` names and therefore never equal an allowed ASCII domain.
+    """
+    host = host.strip().rstrip(".").lower()
+    if not host:
+        return None
+    try:
+        ipaddress.ip_address(host.strip("[]"))
+        return host
+    except ValueError:
+        pass
+    try:
+        ascii_host = host.encode("idna").decode("ascii")
+    except UnicodeError:
+        return None
+    return ascii_host if _HOST_CHARS.match(ascii_host) else None
+
+
+def url_host(url: Any) -> tuple[str | None, str | None]:
+    """(host, problem). Rejects URLs whose host different parsers disagree on.
+
+    ``urlsplit`` and real HTTP clients/browsers do not parse URLs identically.
+    ``https://evil.com\\@docs.company.com/`` is "docs.company.com" to urlsplit
+    but "evil.com" to a browser; userinfo, percent-encoded hosts and other
+    schemes are similar traps. Anything ambiguous is refused outright.
+    """
+    text = str(url)
+    if "\\" in text:
+        return None, "backslash in URL"
+    try:
+        parts = urlsplit(text)
+        parts.port  # noqa: B018 - raises ValueError on a malformed port
+    except ValueError:
+        return None, "malformed URL"
+    if parts.scheme.lower() not in ("http", "https"):
+        return None, "only http(s) URLs are allowed"
+    if "@" in parts.netloc:
+        return None, "credentials (user@) in URL"
+    if "%" in parts.netloc:
+        return None, "percent-encoded host"
+    host = normalize_host(parts.hostname or "")
+    if host is None:
+        return None, "invalid host"
+    return host, None
+
+
 def _domain_allowed(host: str, allowed: list[str]) -> bool:
-    host = host.lower().rstrip(".")
+    normalized = normalize_host(host)
+    if normalized is None:
+        return False
+    host = normalized
     for entry in allowed:
         domain = entry.lower().lstrip("@").lstrip("*.").rstrip(".")
         # Exact match or a true subdomain; "evilcompany.com" must not match
@@ -228,10 +285,6 @@ def extract_recipients(arguments: dict[str, Any]) -> list[str]:
         items = value if isinstance(value, list) else str(value).replace(";", ",").split(",")
         out.extend(str(i).strip() for i in items if str(i).strip())
     return out
-
-
-def _host_of(url: Any) -> str:
-    return (urlsplit(str(url)).hostname or "").lower()
 
 
 @dataclass
@@ -266,8 +319,14 @@ def _check_limits(
     # ---- destinations: who/where data can go --------------------------------
     if limits.only_domains is not None:
         if tool == "fetch_url" or "url" in arguments:
-            host = _host_of(arguments.get("url", ""))
-            if not _domain_allowed(host, limits.only_domains):
+            host, problem = url_host(arguments.get("url", ""))
+            if problem is not None:
+                found.deny(
+                    f"URL rejected: {problem}",
+                    f"URL rejected ({problem})",
+                    _rule(tool, "only_domains", limits.only_domains),
+                )
+            elif host is None or not _domain_allowed(host, limits.only_domains):
                 found.deny(
                     f"URL host outside allowed domains ({host or 'none'})",
                     f"{host or 'no host'} is not in only_domains",

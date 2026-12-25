@@ -9,7 +9,7 @@ from __future__ import annotations
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.core.clock import now_iso
+from app.core.clock import now_iso, to_iso, utcnow
 from app.db.models import AuditEntry, PolicyVersion
 
 # Admin events (freeze, policy update, ...) are recorded with tool "admin.*".
@@ -65,4 +65,24 @@ def last_session_id(db: Session, agent_id: str) -> str | None:
         .where(AuditEntry.agent_id == agent_id, AuditEntry.session_id.is_not(None))
         .order_by(AuditEntry.id.desc())
         .limit(1)
+    )
+
+
+# Decisions that mean the tool actually ran.
+EXECUTED_DECISIONS = ("allowed", "flagged", "approved")
+
+
+def count_calls_today(db: Session, agent_id: str, tool: str) -> int:
+    """Executed calls of ``tool`` by ``agent_id`` since 00:00 UTC (for max_per_day)."""
+    midnight = utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
+    return (
+        db.scalar(
+            select(func.count(AuditEntry.id)).where(
+                AuditEntry.agent_id == agent_id,
+                AuditEntry.tool == tool,
+                AuditEntry.decision.in_(EXECUTED_DECISIONS),
+                AuditEntry.timestamp >= to_iso(midnight),
+            )
+        )
+        or 0
     )

@@ -1,0 +1,18 @@
+# Policy for research-agent (tier T1): reads public documentation only.
+# It has no access to customer data, so even a successful injection has
+# nothing private to leak (it breaks the "lethal trifecta").
+agent: research-agent
+owner: data-team
+tier: T1
+allow_tools: [fetch_url]
+deny_tools: [export_db, delete_user, send_email, search_customers, get_customer]
+require_approval: []
+limits:
+  fetch_url: { only_domains: ["docs.company.com", "status.company.com"] }
+rate_limit: { calls_per_minute: 30 }
+data:
+  block: [aadhaar, pan, credit_card, api_key, jwt]
+  bulk_pii_threshold: 3
+taint:
+  on_flagged_result: require_approval
+breaker: { violations: 5, window_min: 10 }

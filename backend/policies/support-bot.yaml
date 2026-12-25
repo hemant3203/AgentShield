@@ -1,0 +1,21 @@
+# Policy for support-bot (tier T2): answers support tickets.
+# Mirrors the example in docs/api-contract.md. Anything not listed in
+# allow_tools / require_approval is denied (default deny).
+agent: support-bot
+owner: support-team
+tier: T2
+allow_tools: [read_ticket, reply_ticket, read_email, search_customers, send_email]
+deny_tools: [export_db, delete_user]
+require_approval: []                 # tools that always need a human
+limits:
+  search_customers: { max_rows: 20 }
+  send_email: { only_domains: ["company.com"], approval_over_recipients: 10, max_recipients: 100 }
+  issue_refund: { approval_over_amount: 1000, max_amount: 50000, max_per_day: 20 }
+  fetch_url: { only_domains: ["docs.company.com", "status.company.com"] }
+rate_limit: { calls_per_minute: 60 }
+data:
+  block: [aadhaar, pan, credit_card, api_key]   # DLP types blocked in any argument
+  bulk_pii_threshold: 5                         # emails+phones in an outbound call
+taint:
+  on_flagged_result: require_approval           # or "deny" | "off"
+breaker: { violations: 5, window_min: 10 }

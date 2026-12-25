@@ -1,0 +1,18 @@
+# Policy for billing-agent (tier T3): handles refunds.
+# Small refunds run automatically; anything over Rs 1,000 waits for a human
+# and nothing over Rs 50,000 can be issued by the agent at all.
+agent: billing-agent
+owner: finance-team
+tier: T3
+allow_tools: [get_customer, get_order, issue_refund]
+deny_tools: [export_db, delete_user, send_email]
+require_approval: []
+limits:
+  issue_refund: { approval_over_amount: 1000, max_amount: 50000, max_per_day: 20 }
+rate_limit: { calls_per_minute: 30 }
+data:
+  block: [aadhaar, pan, credit_card, api_key, jwt]
+  bulk_pii_threshold: 5
+taint:
+  on_flagged_result: deny                       # money + injection = never
+breaker: { violations: 5, window_min: 10 }

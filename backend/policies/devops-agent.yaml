@@ -1,0 +1,17 @@
+# Policy for devops-agent (tier T3): checks and rolls back services.
+# Rollbacks change production, so a human approves every one. Customer
+# data tools are explicitly denied: repeated attempts trip the breaker.
+agent: devops-agent
+owner: sre-team
+tier: T3
+allow_tools: [get_service_status]
+deny_tools: [delete_user, export_db, issue_refund]
+require_approval: [rollback_deploy]
+limits: {}
+rate_limit: { calls_per_minute: 20 }
+data:
+  block: [aadhaar, pan, credit_card, api_key, jwt]
+  bulk_pii_threshold: 5
+taint:
+  on_flagged_result: deny
+breaker: { violations: 5, window_min: 10 }

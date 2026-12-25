@@ -7,27 +7,20 @@ every endpoint that returns an ``Agent`` returns exactly the same thing.
 
 from __future__ import annotations
 
-import yaml
 from sqlalchemy.orm import Session
 
 from app.core.clock import iso_minutes_ago
 from app.db.models import Agent
 from app.db.queries import count_blocked, last_session_id, latest_policy_version
+from app.gateway.policy import load_policy
 from app.schemas.agents import AgentOut, Trifecta
 from app.tools.registry import ToolRegistry, compute_trifecta
-
-
-def _policy_tools(yaml_text: str) -> list[str]:
-    """Tools an agent may call according to its policy YAML."""
-    data = yaml.safe_load(yaml_text) or {}
-    tools = list(data.get("allow_tools") or []) + list(data.get("require_approval") or [])
-    return list(dict.fromkeys(tools))  # de-duplicate, keep order
 
 
 def agent_out(db: Session, agent: Agent, registry: ToolRegistry) -> AgentOut:
     """Build the contract's ``Agent`` object, including derived fields."""
     policy = latest_policy_version(db, agent.id)
-    tools = _policy_tools(policy.yaml) if policy else []
+    tools = load_policy(policy.yaml).granted_tools() if policy else []
     return AgentOut(
         id=agent.id,
         name=agent.name,

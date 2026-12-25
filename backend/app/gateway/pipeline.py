@@ -153,7 +153,14 @@ class Gateway:
         """Steps 2-5 (shared by real calls and the simulator)."""
         pre = PreCheck(steps=[], verdict=Verdict(), arguments=dict(arguments))
         if self._breaker_step(db, agent, policy, pre):
-            return pre  # frozen: nothing else is evaluated
+            # Frozen: nothing else is evaluated, but the replay still shows
+            # every step so the timeline never has gaps.
+            pre.steps += [
+                make_step(3, "skip", "not evaluated (agent frozen)"),
+                make_step(4, "skip", "not evaluated (agent frozen)"),
+                make_step(5, "skip", "skipped"),
+            ]
+            return pre
         self._policy_step(db, agent, policy, tool, arguments, pre, dry_run=dry_run)
         self._dlp_step(policy, tool, arguments, pre)
         taint_detail = ""
@@ -168,7 +175,9 @@ class Gateway:
         # the manual kill switch must never be a toggle away from useless.
         if agent.status == "frozen":
             pre.steps.append(
-                make_step(2, "fail", f"open: agent frozen ({agent.frozen_reason or ''})")
+                make_step(
+                    2, "fail", f"open: agent frozen ({agent.frozen_reason or 'no reason given'})"
+                )
             )
             reason = (
                 f"Agent is frozen: {agent.frozen_reason}"

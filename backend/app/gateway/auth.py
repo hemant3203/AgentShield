@@ -2,7 +2,9 @@
 
 The agent sends ``Authorization: Bearer as_...``. We hash the presented key
 and look the agent up by hash. The agent never holds real tool credentials,
-only this key, so a leaked key can be revoked here without touching any tool.
+only this key. If a key leaks, freeze the agent (the kill switch) to cut it
+off immediately without touching any tool; key rotation/revocation
+endpoints are planned.
 """
 
 from __future__ import annotations

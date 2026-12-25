@@ -48,7 +48,8 @@ logger = get_logger(__name__)
 _ZW_SIGNAL = re.compile("[\u200b\u2060\ufeff\u00ad]")
 _ZW_ALL = re.compile("[\u200b\u200c\u200d\u2060\ufeff\u00ad]")
 _TAG_CHARS = re.compile("[\U000e0000-\U000e007f]")
-_BASE64_BLOB = re.compile(r"[A-Za-z0-9+/]{24,}={0,2}")
+# Standard and URL-safe alphabets (attackers use either).
+_BASE64_BLOB = re.compile(r"[A-Za-z0-9+/_-]{24,}={0,2}")
 _HTML_COMMENT = re.compile(r"<!--(.*?)-->", re.DOTALL)
 
 
@@ -62,7 +63,9 @@ def decode_base64_blobs(text: str) -> list[str]:
     out = []
     for blob in _BASE64_BLOB.findall(text):
         try:
-            decoded = base64.b64decode(blob + "=" * (-len(blob) % 4), validate=True).decode("utf-8")
+            standard = blob.replace("-", "+").replace("_", "/")
+            padded = standard + "=" * (-len(standard) % 4)
+            decoded = base64.b64decode(padded, validate=True).decode("utf-8")
         except (binascii.Error, UnicodeDecodeError, ValueError):
             continue
         printable = sum(ch.isprintable() or ch.isspace() for ch in decoded)

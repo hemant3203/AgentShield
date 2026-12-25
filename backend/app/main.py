@@ -11,6 +11,7 @@ Run locally::
 
 from __future__ import annotations
 
+import re
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -47,6 +48,7 @@ from app.tools.registry import build_registry
 logger = get_logger(__name__)
 
 API_PREFIX = "/v1"
+_REQUEST_ID = re.compile(r"[A-Za-z0-9-]{1,64}")
 
 
 def _startup(app: FastAPI) -> None:
@@ -132,7 +134,10 @@ def create_app(settings: Settings | None = None, *, configure_logs: bool = True)
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
         """Attach a request ID to logs and the response, and log the timing."""
-        request_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex[:12]
+        # Accept a caller's request id only if it is short and plain: it is
+        # copied into every log line, so arbitrary text could forge log entries.
+        incoming = request.headers.get("X-Request-ID", "")
+        request_id = incoming if _REQUEST_ID.fullmatch(incoming) else uuid.uuid4().hex[:12]
         token = request_id_ctx.set(request_id)
         started = time.perf_counter()
         try:

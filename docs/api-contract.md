@@ -100,7 +100,7 @@ Agent polls a pending call. Same response shape as `/tools/call`; `status` becom
 `blocked_by_layer` counts `blocked` decisions per layer; `owasp` counts blocked+flagged by category.
 
 ### `GET /v1/events?limit=50&after_id=0`
-Newest first. `AuditEvent[]`:
+`AuditEvent[]`. With `after_id=0` (first load): the newest `limit` events, **newest first**. With `after_id>0` (polling): events with `id > after_id`, **oldest first**, at most `limit`; if a full page comes back, call again with the last id received, so a burst of events is never dropped. Clients should prepend new events in reverse order to keep a newest-first list.
 ```json
 {
   "id": 10482,
@@ -123,7 +123,9 @@ Newest first. `AuditEvent[]`:
 ```
 `result` (optional, `string | null`): for tools with untrusted output (emails, tickets, web pages) the tool output exactly as returned to the agent, i.e. wrapped in `<untrusted_data>` or replaced by the quarantine notice, truncated to 2000 chars with `…[truncated]` appended. `null` for every other tool. It is part of the hashed content, so the replay can show the poisoned text as evidence.
 
-Admin actions (freeze, unfreeze, policy update, approval decisions) are also audit events with `decision: "admin"` (or `approved`/`denied`/`expired`) and `tool` like `admin.freeze`.
+Admin actions (freeze, unfreeze, policy update, agent registration, tool pin, approval decisions) are also audit events with `decision: "admin"` (or `approved`/`denied`/`expired`) and `tool` like `admin.freeze`, `admin.unfreeze`, `admin.policy_update`, `admin.agent_register`, `admin.tool_pin`.
+
+`arguments` are stored **redacted**: values the DLP detectors recognise become `[REDACTED:<type>]` (e.g. `[REDACTED:aadhaar]`, `[REDACTED:email]`), except that recipient fields (`to`, `cc`, `bcc`) keep their addresses. `result` only has secrets (Aadhaar, PAN, cards, API keys, JWTs) redacted.
 
 ---
 
@@ -250,6 +252,7 @@ Taint: any result the agent received with `injection_score >= injection_flag_thr
 ### `GET /v1/approvals/{id}` → `Approval`
 ### `POST /v1/approvals/{id}/approve`
 Body `{"decided_by": "ops-lead", "note": "...", "override_arguments": {"amount": 2000}}`
+(`decided_by` here, and `actor` / `updated_by` elsewhere, are **unverified free text** recorded as given; they are not authenticated identities until SSO for the dashboard exists. The admin token only proves "someone with dashboard access".)
 (`override_arguments` optional; only a **lower** numeric `amount` is accepted.) Executes the tool → `Approval` with `status: approved` and `result`.
 ### `POST /v1/approvals/{id}/deny` body `{"decided_by": "...", "note": "..."}` → `Approval`
 `409` if the approval is not pending.

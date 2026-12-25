@@ -13,6 +13,7 @@ from app.core.logging import get_logger
 from app.core.security import display_prefix, generate_api_key, hash_api_key
 from app.db.models import Agent
 from app.db.queries import add_policy_version
+from app.gateway.audit import record_admin_event
 from app.gateway.breaker import freeze_agent, unfreeze_agent
 from app.gateway.pipeline import Gateway
 from app.schemas.agents import (
@@ -95,7 +96,16 @@ def register_agent(
     add_policy_version(
         db, agent.id, default_policy_yaml(agent.id, agent.owner, agent.tier), "system"
     )
-    db.commit()
+    # Registering an agent creates a credential: keep it in the audit trail.
+    # The audit write also commits the agent and its policy atomically.
+    record_admin_event(
+        db,
+        "agent_register",
+        actor="dashboard",
+        agent_id=agent.id,
+        reasons=[f"Agent {agent.id} registered (tier {agent.tier}, owner {agent.owner})"],
+        details={"tier": agent.tier, "owner": agent.owner, "api_key_prefix": agent.api_key_prefix},
+    )
     logger.info("agent registered", extra={"agent_id": agent.id, "tier": agent.tier})
     return AgentCreated(agent=agent_out(db, agent, registry), api_key=api_key)
 

@@ -264,6 +264,46 @@ def _validated_override(
     ]
 
 
+def _recheck_policy(gateway: Gateway, db: Session, approval: Approval, decided_by: str) -> None:
+    """Refuse (and close) an approval whose tool the *current* policy no longer grants.
+
+    Policies can change while a request waits: if someone removed the tool
+    or put it on the deny list, executing the old request would ignore that
+    decision. The approval is closed as denied, audited, and the approver
+    gets a 409 explaining why.
+    """
+    if not gateway.settings.enable_policy:
+        return
+    policy = gateway.active_policy(db, approval.agent_id)
+    tool = approval.tool
+    if tool in policy.deny_tools:
+        why = f"the current policy puts '{tool}' on the deny list"
+    elif tool not in policy.granted_tools():
+        why = f"the current policy no longer allows '{tool}'"
+    else:
+        return
+    if _claim(db, approval, "denied", decided_by, f"Refused at execution: {why}"):
+        entry = append_entry(
+            db,
+            tool=tool,
+            decision="denied",
+            layer="policy",
+            session_id=approval.session_id,
+            agent_id=approval.agent_id,
+            arguments=json.loads(approval.arguments),
+            reasons=[f"Approval by {decided_by} refused: {why}"],
+            steps=_decision_steps("fail", f"policy re-check: {why}"),
+            audit_step=True,
+        )
+        approval.decision_entry_id = entry.id
+        db.commit()
+        logger.warning(
+            "approval refused by policy re-check",
+            extra={"approval_id": approval.id, "agent_id": approval.agent_id, "tool": tool},
+        )
+    raise ApprovalError(409, f"Cannot approve {approval.id}: {why}")
+
+
 def approve(
     gateway: Gateway,
     db: Session,
@@ -294,6 +334,7 @@ def approve(
             # A human approved the call, not a tool that changed afterwards.
             raise ApprovalError(409, pin_reason)
 
+    _recheck_policy(gateway, db, approval, decided_by)
     if not _claim(db, approval, "approving", decided_by, note):
         _require_pending(approval)  # raises 409 with the status that won
     try:

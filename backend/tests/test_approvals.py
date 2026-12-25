@@ -232,3 +232,23 @@ def test_approving_state_is_shown_as_pending(call_tool, client, db):
     poll = client.get(f"/v1/tools/calls/{ap_id}", headers=auth_headers("billing-agent")).json()
     assert poll["status"] == "pending_approval"
     assert client.post(f"/v1/approvals/{ap_id}/deny", json={}).status_code == 409
+
+
+def test_approval_rechecks_the_current_policy(call_tool, client, app):
+    """Regression (code review S5): a policy change while waiting must win."""
+    ap_id = _refund(call_tool, 5000)["approval_id"]
+    policy = client.get("/v1/agents/billing-agent/policy").json()["yaml"]
+    policy = policy.replace(
+        "allow_tools: [get_customer, get_order, issue_refund]",
+        "allow_tools: [get_customer, get_order]",
+    )
+    assert client.put("/v1/agents/billing-agent/policy", json={"yaml": policy}).status_code == 200
+
+    resp = client.post(f"/v1/approvals/{ap_id}/approve", json={"decided_by": "ops-lead"})
+    assert resp.status_code == 409
+    assert "no longer allows 'issue_refund'" in resp.json()["detail"]
+    assert app.state.world.refunds == []
+    approval = client.get(f"/v1/approvals/{ap_id}").json()
+    assert approval["status"] == "denied" and approval["audit_id"] is not None
+    entry = client.get(f"/v1/audit/entries/{approval['audit_id']}").json()
+    assert entry["decision"] == "denied" and entry["layer"] == "policy"

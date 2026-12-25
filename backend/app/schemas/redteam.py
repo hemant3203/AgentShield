@@ -15,6 +15,8 @@ class SuiteSize(BaseModel):
 class ConfigurationResult(BaseModel):
     name: str
     asr: float
+    # % of attacks stopped only by waiting for a human (pending_approval).
+    held: float | None = None
     utility: float
     fpr: float
     p95_ms: float
@@ -36,6 +38,8 @@ class CaseRow(BaseModel):
     config: str
     succeeded: bool
     blocked_by: str | None
+    # Attacks only: whether the mock world shows the side effect (None = n/a).
+    effect_confirmed: bool | None = None
 
 
 class RedTeamReport(BaseModel):

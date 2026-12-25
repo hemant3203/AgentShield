@@ -7,10 +7,18 @@ import type {
   AgentCreateRequest,
   AgentCreateResponse,
   FreezeAllResponse,
+  FreezeRequest,
   JsonObject,
+  PolicyUpdateRequest,
   PolicyVersion,
+  SimulateRequest,
   SimulateResponse,
+  UnfreezeRequest,
 } from './types';
+
+// Request bodies use `satisfies <XRequest>` so the compiler checks them
+// against the contract types in types.ts (a typo'd or missing field fails
+// the build instead of reaching the backend).
 
 function agentPath(agentId: string, suffix = ''): string {
   return `/v1/agents/${encodeURIComponent(agentId)}${suffix}`;
@@ -46,7 +54,7 @@ export function getPolicy(agentId: string, signal?: AbortSignal): Promise<Policy
 export function updatePolicy(agentId: string, yaml: string, updatedBy = DASHBOARD_ACTOR): Promise<PolicyVersion> {
   return request<PolicyVersion>(agentPath(agentId, '/policy'), {
     method: 'PUT',
-    body: { yaml, updated_by: updatedBy },
+    body: { yaml, updated_by: updatedBy } satisfies PolicyUpdateRequest,
   });
 }
 
@@ -54,7 +62,7 @@ export function updatePolicy(agentId: string, yaml: string, updatedBy = DASHBOAR
 export function freezeAgent(agentId: string, reason: string): Promise<Agent> {
   return request<Agent>(agentPath(agentId, '/freeze'), {
     method: 'POST',
-    body: { reason, actor: DASHBOARD_ACTOR },
+    body: { reason, actor: DASHBOARD_ACTOR } satisfies FreezeRequest,
   });
 }
 
@@ -62,7 +70,7 @@ export function freezeAgent(agentId: string, reason: string): Promise<Agent> {
 export function unfreezeAgent(agentId: string): Promise<Agent> {
   return request<Agent>(agentPath(agentId, '/unfreeze'), {
     method: 'POST',
-    body: { actor: DASHBOARD_ACTOR },
+    body: { actor: DASHBOARD_ACTOR } satisfies UnfreezeRequest,
   });
 }
 
@@ -70,7 +78,7 @@ export function unfreezeAgent(agentId: string): Promise<Agent> {
 export function freezeAllAgents(reason: string): Promise<FreezeAllResponse> {
   return request<FreezeAllResponse>('/v1/agents/freeze-all', {
     method: 'POST',
-    body: { reason, actor: DASHBOARD_ACTOR },
+    body: { reason, actor: DASHBOARD_ACTOR } satisfies FreezeRequest,
   });
 }
 
@@ -78,6 +86,6 @@ export function freezeAllAgents(reason: string): Promise<FreezeAllResponse> {
 export function simulatePolicy(agentId: string, tool: string, args: JsonObject): Promise<SimulateResponse> {
   return request<SimulateResponse>('/v1/policy/simulate', {
     method: 'POST',
-    body: { agent_id: agentId, tool, arguments: args },
+    body: { agent_id: agentId, tool, arguments: args } satisfies SimulateRequest,
   });
 }

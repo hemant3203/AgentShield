@@ -20,7 +20,10 @@ export const LAYER_LABELS: Record<Layer, string> = {
   none: 'None',
 };
 
-/** Order used by the "Blocked by layer" chart: pipeline order. */
+/**
+ * Layers that can block a call, in pipeline order. The "Blocked by layer"
+ * chart sorts by count and uses this order to break ties.
+ */
 export const BLOCKING_LAYERS: Layer[] = [
   'breaker',
   'policy',

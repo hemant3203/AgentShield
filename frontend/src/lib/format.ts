@@ -153,6 +153,26 @@ export function formatCall(tool: string, args: Record<string, unknown>, maxLengt
   return text.length > maxLength ? `${text.slice(0, maxLength - 2)}…)` : text;
 }
 
+/**
+ * Text for showing a JSON value (tool arguments or a tool result): strings
+ * as they are (tool results are often plain text wrapped in
+ * <untrusted_data>), anything else as pretty-printed JSON. Cut at
+ * `maxLength` characters when given.
+ */
+export function toDisplayText(value: unknown, maxLength?: number): string {
+  let text: string;
+  if (typeof value === 'string') {
+    text = value;
+  } else {
+    try {
+      text = JSON.stringify(value, null, 2) ?? String(value);
+    } catch {
+      text = String(value);
+    }
+  }
+  return maxLength !== undefined && text.length > maxLength ? `${text.slice(0, maxLength)}…` : text;
+}
+
 /** Compact one-line JSON for showing tool arguments, truncated to `maxLength`. */
 export function formatArgs(value: unknown, maxLength = 80): string {
   let text: string;

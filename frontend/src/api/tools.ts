@@ -6,7 +6,7 @@
  * operator re-approves it with `pinTool`.
  */
 import { DASHBOARD_ACTOR, request } from './client';
-import type { ToolInfo } from './types';
+import type { PinRequest, ToolInfo } from './types';
 
 /** GET /v1/tools */
 export function listTools(signal?: AbortSignal): Promise<ToolInfo[]> {
@@ -17,6 +17,6 @@ export function listTools(signal?: AbortSignal): Promise<ToolInfo[]> {
 export function pinTool(name: string): Promise<ToolInfo> {
   return request<ToolInfo>(`/v1/tools/${encodeURIComponent(name)}/pin`, {
     method: 'POST',
-    body: { actor: DASHBOARD_ACTOR },
+    body: { actor: DASHBOARD_ACTOR } satisfies PinRequest,
   });
 }

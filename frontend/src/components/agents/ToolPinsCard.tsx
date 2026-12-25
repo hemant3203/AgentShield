@@ -93,7 +93,8 @@ function ChangedTool({ tool, onPinned }: { tool: ToolInfo; onPinned: (tool: Tool
             Yes, approve this description
           </Button>
           <Button size="sm" onClick={() => setConfirming(false)} disabled={pin.pending}>
-            Keep blocked
+            {/* Only a changed tool is blocked; for an unpinned one this just closes the prompt. */}
+            {changed ? 'Keep blocked' : 'Cancel'}
           </Button>
         </div>
       ) : (

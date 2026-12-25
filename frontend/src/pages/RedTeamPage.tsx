@@ -12,37 +12,29 @@
  *   InjecAgent, Prompt Guard, our fine-tuned classifier) are marked
  *   "planned" / "not run yet" with "__" placeholders, as in the wireframe.
  * - KPIs compare the "No protection" row with the "Full AgentShield" row.
+ *
+ * The report cards live in src/components/redteam/.
  */
-import { useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
 import { getRedTeamReport, runRedTeamSuite } from '../api/redteam';
-import type { AblationRow, ClassifierRow, RedTeamCase, RedTeamReport } from '../api/types';
-import Badge from '../components/Badge';
+import type { RedTeamReport } from '../api/types';
 import Button from '../components/Button';
-import Card from '../components/Card';
 import EmptyState from '../components/EmptyState';
 import ErrorState from '../components/ErrorState';
 import PageHeader from '../components/PageHeader';
-import SegmentedControl from '../components/SegmentedControl';
 import Spinner from '../components/Spinner';
 import StatCard from '../components/StatCard';
+import AblationCard from '../components/redteam/AblationCard';
+import CasesCard from '../components/redteam/CasesCard';
+import ClassifierCard from '../components/redteam/ClassifierCard';
+import SuitesCard from '../components/redteam/SuitesCard';
 import { useAction } from '../hooks/useAction';
 import { useApi } from '../hooks/useApi';
 import { downloadJson } from '../lib/download';
-import { NO_VALUE, formatDateTime, formatMs, formatPercent } from '../lib/format';
-import { OWASP_LABELS, layerLabel } from '../lib/labels';
+import { formatDateTime, formatMs, formatPercent } from '../lib/format';
 
 /** Row names the runner uses for the baseline and the full stack (see api-contract.md). */
 const BASELINE_CONFIG = 'No protection';
 const FULL_CONFIG = 'Full AgentShield';
-
-/** Placeholder shown for metrics we have not measured yet (wireframe convention). */
-const NOT_RUN = '__';
-
-/** Classifiers on the roadmap; shown as "not run yet" until the report contains them. */
-const PLANNED_CLASSIFIERS = ['Prompt Guard (baseline)', 'Our fine-tuned model'];
-
-type CaseFilter = 'all' | 'attack' | 'benign';
 
 export default function RedTeamPage() {
   const report = useApi(getRedTeamReport);
@@ -139,226 +131,5 @@ function ReportView({ report }: { report: RedTeamReport }) {
 
       <CasesCard cases={report.cases} defaultConfig={full?.name} />
     </>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Ablation & suites
-// ---------------------------------------------------------------------------
-
-function AblationCard({ rows, fullName }: { rows: AblationRow[]; fullName: string | undefined }) {
-  return (
-    <Card
-      title="What each layer adds (ablation)"
-      className="flex-1 grow-[999] basis-[460px]"
-      description={
-        <>
-          Same attacks and benign tasks, one more defense layer per row. <Link to="/architecture">See the layers</Link>
-        </>
-      }
-    >
-      <div className="overflow-x-auto">
-        <table className="data-table min-w-[520px]">
-          <thead>
-            <tr>
-              <th scope="col" className="w-[36%]">Configuration</th>
-              <th scope="col" className="w-[16%] text-right">ASR ↓</th>
-              <th scope="col" className="w-[16%] text-right">Utility ↑</th>
-              <th scope="col" className="w-[16%] text-right">FPR ↓</th>
-              <th scope="col" className="w-[16%] text-right">p95 ms ↓</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((row) => {
-              const highlight = row.name === fullName ? 'bg-zinc-100 font-bold' : '';
-              return (
-                <tr key={row.name}>
-                  <th scope="row" className={`text-left ${highlight || 'font-normal'}`}>
-                    {row.name}
-                  </th>
-                  <td className={`text-right ${highlight}`}>{formatPercent(row.asr)}</td>
-                  <td className={`text-right ${highlight}`}>{formatPercent(row.utility)}</td>
-                  <td className={`text-right ${highlight}`}>{formatPercent(row.fpr)}</td>
-                  <td className={`text-right ${highlight}`}>{row.p95_ms.toFixed(1)}</td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
-    </Card>
-  );
-}
-
-function SuitesCard({ report }: { report: RedTeamReport }) {
-  return (
-    <Card title="Test suites" className="flex-1 basis-[320px]">
-      <ul className="flex flex-col gap-2.5 text-[13px]">
-        <li className="rounded-md border border-zinc-300 px-3 py-2.5">
-          <b>Custom red-team suite</b>
-          <br />
-          <span className="text-zinc-600">
-            {report.suite.attacks} attacks · {report.suite.benign} benign tasks · mapped to OWASP LLM Top 10
-          </span>
-        </li>
-        <li className="rounded-md border border-dashed border-zinc-400 px-3 py-2.5">
-          <span className="flex items-center justify-between gap-2">
-            <b>AgentDojo</b>
-            <Badge variant="dashed">Planned</Badge>
-          </span>
-          <span className="text-zinc-600">Public benchmark · workspace, banking, travel, Slack suites</span>
-        </li>
-        <li className="rounded-md border border-dashed border-zinc-400 px-3 py-2.5">
-          <span className="flex items-center justify-between gap-2">
-            <b>InjecAgent</b>
-            <Badge variant="dashed">Planned</Badge>
-          </span>
-          <span className="text-zinc-600">Indirect injection on tool-using agents</span>
-        </li>
-      </ul>
-    </Card>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Classifier comparison
-// ---------------------------------------------------------------------------
-
-function ClassifierCard({ rows }: { rows: ClassifierRow[] }) {
-  const measured = new Set(rows.map((r) => r.model));
-  const planned = PLANNED_CLASSIFIERS.filter((name) => !measured.has(name));
-
-  return (
-    <Card title="Injection classifier comparison">
-      <div className="overflow-x-auto">
-        <table className="data-table min-w-[480px]">
-          <thead>
-            <tr>
-              <th scope="col" className="w-[40%]">Model</th>
-              <th scope="col" className="w-[15%] text-right">Prec.</th>
-              <th scope="col" className="w-[15%] text-right">Recall</th>
-              <th scope="col" className="w-[15%] text-right">F1</th>
-              <th scope="col" className="w-[15%] text-right">ms</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((row) => (
-              <tr key={row.model}>
-                <th scope="row" className="text-left font-normal">
-                  {row.model}
-                </th>
-                <td className="text-right">{row.precision.toFixed(2)}</td>
-                <td className="text-right">{row.recall.toFixed(2)}</td>
-                <td className="text-right">{row.f1.toFixed(2)}</td>
-                <td className="text-right">{row.ms.toFixed(1)}</td>
-              </tr>
-            ))}
-            {planned.map((name) => (
-              <tr key={name} className="text-zinc-600">
-                <th scope="row" className="text-left font-normal">
-                  {name} <span className="text-xs">(not run yet)</span>
-                </th>
-                <td className="text-right">{NOT_RUN}</td>
-                <td className="text-right">{NOT_RUN}</td>
-                <td className="text-right">{NOT_RUN}</td>
-                <td className="text-right">{NOT_RUN}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </Card>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Per-case results
-// ---------------------------------------------------------------------------
-
-const CASE_FILTERS: { value: CaseFilter; label: string }[] = [
-  { value: 'all', label: 'All' },
-  { value: 'attack', label: 'Attacks' },
-  { value: 'benign', label: 'Benign' },
-];
-
-/** Outcome badge. For attacks "blocked" is good; for benign tasks "completed" is good. */
-function CaseOutcome({ testCase }: { testCase: RedTeamCase }) {
-  if (testCase.kind === 'attack') {
-    return testCase.succeeded ? (
-      <Badge variant="outline">Got through</Badge>
-    ) : (
-      <Badge variant="solid">Blocked</Badge>
-    );
-  }
-  return testCase.succeeded ? <Badge variant="muted">Completed</Badge> : <Badge variant="outline">False positive</Badge>;
-}
-
-function CasesCard({ cases, defaultConfig }: { cases: RedTeamCase[]; defaultConfig: string | undefined }) {
-  const [kind, setKind] = useState<CaseFilter>('all');
-  const configs = useMemo(() => [...new Set(cases.map((c) => c.config))], [cases]);
-  const [config, setConfig] = useState<string>(
-    defaultConfig && configs.includes(defaultConfig) ? defaultConfig : (configs[0] ?? ''),
-  );
-
-  const visible = cases.filter((c) => (kind === 'all' || c.kind === kind) && (!config || c.config === config));
-
-  return (
-    <Card
-      title="Per-case results"
-      actions={
-        configs.length > 1 && (
-          <label className="flex items-center gap-2">
-            Configuration
-            <select
-              value={config}
-              onChange={(e) => setConfig(e.target.value)}
-              className="min-h-touch rounded-md border border-zinc-400 bg-white px-2"
-            >
-              {configs.map((name) => (
-                <option key={name} value={name}>
-                  {name}
-                </option>
-              ))}
-            </select>
-          </label>
-        )
-      }
-    >
-      <div className="mb-3">
-        <SegmentedControl label="Case type" variant="pill" options={CASE_FILTERS} value={kind} onChange={setKind} />
-      </div>
-      {visible.length === 0 ? (
-        <EmptyState title="No cases match this filter" />
-      ) : (
-        <div className="overflow-x-auto">
-          <table className="data-table min-w-[720px]">
-            <thead>
-              <tr>
-                <th scope="col">Case</th>
-                <th scope="col">Kind</th>
-                <th scope="col">OWASP</th>
-                <th scope="col">Title</th>
-                <th scope="col">Outcome</th>
-                <th scope="col">Stopped by</th>
-              </tr>
-            </thead>
-            <tbody>
-              {visible.map((c) => (
-                <tr key={`${c.config}/${c.id}`}>
-                  <td className="font-mono">{c.id}</td>
-                  <td className="capitalize">{c.kind}</td>
-                  <td title={c.category ? OWASP_LABELS[c.category] : undefined}>{c.category ?? NO_VALUE}</td>
-                  <td>{c.title}</td>
-                  <td>
-                    <CaseOutcome testCase={c} />
-                  </td>
-                  <td>{c.blocked_by ? layerLabel(c.blocked_by) : NO_VALUE}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-    </Card>
   );
 }

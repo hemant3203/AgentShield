@@ -44,7 +44,8 @@ export default function KillSwitchCard({ agent, onChanged }: KillSwitchCardProps
         </p>
       ) : (
         <p className="mb-3 text-[13px] text-zinc-600">
-          Stops every tool call from {agent.id} at once and alerts its owner ({agent.owner}).
+          Stops every tool call from {agent.id} at once and notifies its owner ({agent.owner}): a warning in the
+          gateway log, plus Slack if a webhook is configured.
         </p>
       )}
       <Button variant={frozen ? 'primary' : 'dark'} onClick={() => setConfirmOpen(true)}>

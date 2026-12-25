@@ -7,13 +7,16 @@ every endpoint that returns an ``Agent`` returns exactly the same thing.
 
 from __future__ import annotations
 
+import json
+
 from sqlalchemy.orm import Session
 
 from app.core.clock import iso_minutes_ago
-from app.db.models import Agent
+from app.db.models import Agent, AuditEntry
 from app.db.queries import count_blocked, last_session_id, latest_policy_version
 from app.gateway.policy import load_policy
 from app.schemas.agents import AgentOut, Trifecta
+from app.schemas.audit import AuditEvent
 from app.tools.registry import ToolRegistry, compute_trifecta
 
 
@@ -35,4 +38,25 @@ def agent_out(db: Session, agent: Agent, registry: ToolRegistry) -> AgentOut:
         policy_version=policy.version if policy else None,
         api_key_prefix=agent.api_key_prefix,
         last_session_id=last_session_id(db, agent.id),
+    )
+
+
+def audit_event_out(entry: AuditEntry) -> AuditEvent:
+    """Decode the JSON text columns of an audit entry into the contract shape."""
+    return AuditEvent(
+        id=entry.id,
+        timestamp=entry.timestamp,
+        session_id=entry.session_id,
+        agent_id=entry.agent_id,
+        tool=entry.tool,
+        arguments=json.loads(entry.arguments),
+        decision=entry.decision,  # type: ignore[arg-type]
+        layer=entry.layer,  # type: ignore[arg-type]
+        reasons=json.loads(entry.reasons),
+        steps=json.loads(entry.steps),
+        injection_score=entry.injection_score,
+        latency_ms=entry.latency_ms,
+        owasp=entry.owasp,  # type: ignore[arg-type]
+        prev_hash=entry.prev_hash,
+        hash=entry.hash,
     )

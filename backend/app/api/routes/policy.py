@@ -14,6 +14,7 @@ from app.api.routes.agents import load_agent
 from app.core.logging import get_logger
 from app.db.models import PolicyVersion
 from app.db.queries import add_policy_version, count_calls_today, latest_policy_version
+from app.gateway.audit import record_admin_event
 from app.gateway.policy import PolicyError, load_policy, parse_policy
 from app.schemas.common import Step
 from app.schemas.policy import PolicyOut, PolicyUpdate, SimulateRequest, SimulateResponse
@@ -64,7 +65,15 @@ def update_policy(
         # 422 written as a number: the constant was renamed across Starlette versions.
         raise HTTPException(422, detail=str(exc)) from exc
     row = add_policy_version(db, agent_id, body.yaml, body.updated_by)
-    db.commit()
+    # The audit write commits the new version and its audit record together.
+    record_admin_event(
+        db,
+        "policy_update",
+        actor=body.updated_by,
+        agent_id=agent_id,
+        reasons=[f"Policy updated to version {row.version} by {body.updated_by}"],
+        details={"version": row.version},
+    )
     logger.info(
         "policy updated",
         extra={"agent_id": agent_id, "version": row.version, "by": body.updated_by},

@@ -14,9 +14,9 @@
 import { useCallback, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { freezeAllAgents } from '../api/agents';
-import { listApprovals } from '../api/approvals';
+import type { ApiError } from '../api/client';
 import { getOverviewStats } from '../api/overview';
-import type { AuditEvent, Layer, OverviewStats } from '../api/types';
+import type { Approval, AuditEvent, Layer, OverviewStats } from '../api/types';
 import BarRow from '../components/BarRow';
 import Button from '../components/Button';
 import Card from '../components/Card';
@@ -33,6 +33,7 @@ import { useAction } from '../hooks/useAction';
 import { useApi } from '../hooks/useApi';
 import { useLiveEvents } from '../hooks/useLiveEvents';
 import { useNow } from '../hooks/useNow';
+import { usePendingApprovals } from '../hooks/usePendingApprovals';
 import { describeAction, msUntilExpiry } from '../lib/approval';
 import {
   NO_VALUE,
@@ -56,7 +57,6 @@ const RANGE_OPTIONS: { value: RangeKey; label: string }[] = [
 ];
 
 const STATS_POLL_MS = 15_000;
-const APPROVALS_POLL_MS = 15_000;
 /** Target from the project plan: the gateway should add < 150 ms at p95. */
 const P95_TARGET_MS = 150;
 
@@ -66,6 +66,9 @@ export default function OverviewPage() {
 
   const loadStats = useCallback((signal: AbortSignal) => getOverviewStats(hours, signal), [hours]);
   const stats = useApi(loadStats, { pollMs: STATS_POLL_MS });
+  // One pending list feeds the KPI tile and the "Waiting for approval" card
+  // (and the sidebar badge uses the same hook), so they always agree.
+  const pending = usePendingApprovals();
 
   // Freeze-all flow: confirm dialog -> POST -> banner with the result.
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -130,7 +133,7 @@ export default function OverviewPage() {
 
       {stats.error && !s && <ErrorState error={stats.error} title="Could not load stats" onRetry={stats.reload} />}
 
-      <KpiRow stats={s} />
+      <KpiRow stats={s} pendingCount={pending.data?.length ?? s?.pending_approvals ?? null} />
 
       <div className="flex flex-wrap items-start gap-6">
         <LiveEventsCard />
@@ -141,7 +144,11 @@ export default function OverviewPage() {
       </div>
 
       <div className="flex flex-wrap gap-6">
-        <WaitingForApprovalCard />
+        <WaitingForApprovalCard
+          approvals={pending.data}
+          loading={pending.loading}
+          error={pending.error}
+        />
         <OwaspCard stats={s} loading={stats.loading} />
       </div>
     </>
@@ -152,7 +159,7 @@ export default function OverviewPage() {
 // KPI tiles
 // ---------------------------------------------------------------------------
 
-function KpiRow({ stats }: { stats: OverviewStats | null }) {
+function KpiRow({ stats, pendingCount }: { stats: OverviewStats | null; pendingCount: number | null }) {
   const frozen = stats?.frozen_agents ?? [];
   return (
     <div className="flex flex-wrap gap-4">
@@ -169,7 +176,7 @@ function KpiRow({ stats }: { stats: OverviewStats | null }) {
       />
       <StatCard
         label="Waiting for approval"
-        value={formatNumber(stats?.pending_approvals)}
+        value={formatNumber(pendingCount)}
         hint="Review now →"
         to="/approvals"
       />
@@ -353,18 +360,22 @@ function TrifectaCard({ stats, loading }: StatsPanelProps) {
   );
 }
 
-function WaitingForApprovalCard() {
-  const loadPending = useCallback((signal: AbortSignal) => listApprovals('pending', signal), []);
-  const pending = useApi(loadPending, { pollMs: APPROVALS_POLL_MS });
+interface WaitingForApprovalCardProps {
+  approvals: Approval[] | null;
+  loading: boolean;
+  error: ApiError | null;
+}
+
+function WaitingForApprovalCard({ approvals, loading, error }: WaitingForApprovalCardProps) {
   const now = useNow();
-  const items = (pending.data ?? []).slice(0, 5);
+  const items = (approvals ?? []).slice(0, 5);
 
   return (
     <Card title="Waiting for approval" className="flex-1 basis-[340px]">
-      {pending.loading ? (
+      {loading ? (
         <Spinner />
-      ) : pending.error && !pending.data ? (
-        <ErrorState error={pending.error} title="Could not load approvals" compact />
+      ) : error && !approvals ? (
+        <ErrorState error={error} title="Could not load approvals" compact />
       ) : items.length === 0 ? (
         <EmptyState title="Nothing waiting" message="High-risk actions pause here until a person decides." />
       ) : (

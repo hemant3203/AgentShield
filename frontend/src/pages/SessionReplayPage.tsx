@@ -13,10 +13,10 @@
  * The selected step lives in the URL (?event=<audit id>) so links from the
  * Overview's live events open the right step and can be shared.
  */
-import { useCallback, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { getSession, verifyAuditChain } from '../api/sessions';
-import type { AuditEvent, AuditVerifyResult, Decision, JsonValue } from '../api/types';
+import type { AuditEvent, AuditVerifyResult, Decision, JsonValue, SessionDetail } from '../api/types';
 import Button from '../components/Button';
 import Card from '../components/Card';
 import DecisionBadge from '../components/DecisionBadge';
@@ -41,7 +41,24 @@ import {
 import { layerLabel } from '../lib/labels';
 
 /** A running session gets new events; refresh the replay in the background. */
-const POLL_MS = 5_000;
+const ACTIVE_POLL_MS = 5_000;
+/**
+ * Once a session looks finished we only check rarely (an agent could still
+ * resume it), instead of re-downloading the whole session every 5s.
+ */
+const ENDED_POLL_MS = 60_000;
+/** No new event for this long, and nothing pending = the session has ended. */
+const IDLE_AFTER_MS = 60_000;
+
+/** True while a session may still change: something pending, or recent activity. */
+function isSessionActive(detail: SessionDetail, now: number): boolean {
+  if (detail.events.some((e) => e.decision === 'pending')) {
+    return true;
+  }
+  const last = detail.events[detail.events.length - 1];
+  const lastAt = new Date(last?.timestamp ?? detail.ended_at).getTime();
+  return Number.isNaN(lastAt) || now - lastAt < IDLE_AFTER_MS;
+}
 
 /** Wording for the right-hand header, "Step 4 · why it was blocked". */
 const WHY: Record<Decision, string> = {
@@ -60,7 +77,16 @@ export default function SessionReplayPage() {
   const [searchParams, setSearchParams] = useSearchParams();
 
   const load = useCallback((signal: AbortSignal) => getSession(sessionId, signal), [sessionId]);
-  const session = useApi(load, { pollMs: POLL_MS });
+  const [active, setActive] = useState(true);
+  const session = useApi(load, { pollMs: active ? ACTIVE_POLL_MS : ENDED_POLL_MS });
+  const now = useNow(15_000);
+
+  // Slow polling down once the session has ended (see isSessionActive).
+  useEffect(() => {
+    if (session.data) {
+      setActive(isSessionActive(session.data, now));
+    }
+  }, [session.data, now]);
   const verify = useAction(() => verifyAuditChain());
 
   const events = useMemo(() => session.data?.events ?? [], [session.data]);

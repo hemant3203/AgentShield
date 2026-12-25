@@ -39,7 +39,7 @@ export interface UseApiResult<T> {
   reload: () => Promise<void>;
   /** Reload in the background, keeping current data on screen. */
   refresh: () => Promise<void>;
-  /** Replace data locally, e.g. with the response of a mutation. */
+  /** Replace data locally, e.g. with the response of a mutation (aborts an in-flight poll). */
   setData: (data: T) => void;
 }
 
@@ -93,7 +93,12 @@ export function useApi<T>(fetcher: Fetcher<T>, options: UseApiOptions = {}): Use
 
   const reload = useCallback(() => run(false), [run]);
   const refresh = useCallback(() => run(true), [run]);
-  const setData = useCallback((data: T) => setState({ data, error: null, loading: false }), []);
+  const setData = useCallback((data: T) => {
+    // Cancel any poll that is still in flight: it was sent before the
+    // mutation and would otherwise overwrite the fresh data with stale data.
+    controllerRef.current?.abort();
+    setState({ data, error: null, loading: false });
+  }, []);
 
   return { ...state, reload, refresh, setData };
 }

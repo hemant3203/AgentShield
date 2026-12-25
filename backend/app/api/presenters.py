@@ -78,7 +78,9 @@ def approval_out(approval: Approval) -> ApprovalOut:
         agent_reason=approval.agent_reason,
         policy_reason=approval.policy_reason,
         checks=json.loads(approval.checks),
-        status=approval.status,  # type: ignore[arg-type]
+        # "approving" is an internal claim held for the milliseconds the tool
+        # runs; the API keeps the contract's enum and shows it as pending.
+        status="pending" if approval.status == "approving" else approval.status,  # type: ignore[arg-type]
         decided_by=approval.decided_by,
         decided_at=approval.decided_at,
         note=approval.note,

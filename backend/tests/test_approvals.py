@@ -174,3 +174,61 @@ def test_taint_fails_closed_without_approval_gate(settings):
             headers=h,
         ).json()
     assert resp["decision"] == "blocked" and resp["layer"] == "taint"
+
+
+# ---------------------------------------------------------------------------
+# Regression: approvals are claimed atomically (code review M2)
+# ---------------------------------------------------------------------------
+
+
+def test_concurrent_approvals_execute_once(call_tool, app):
+    import threading
+
+    from app.gateway import approvals as service
+
+    ap_id = _refund(call_tool, 5000)["approval_id"]
+    barrier = threading.Barrier(2)
+    outcomes: list[str] = []
+
+    def worker() -> None:
+        with app.state.session_factory() as session:
+            approval = session.get(Approval, ap_id)
+            barrier.wait(timeout=5)  # both have read "pending" before either decides
+            try:
+                service.approve(app.state.gateway, session, approval, "ops", None, None)
+                outcomes.append("ok")
+            except service.ApprovalError as exc:
+                outcomes.append(str(exc.status_code))
+
+    threads = [threading.Thread(target=worker) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=20)
+    assert sorted(outcomes) == ["409", "ok"]
+    assert len(app.state.world.refunds) == 1
+
+
+def test_execution_crash_does_not_leave_approval_stuck(call_tool, client, app, monkeypatch):
+    ap_id = _refund(call_tool, 5000)["approval_id"]
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("payment provider down")
+
+    monkeypatch.setattr(app.state.gateway.registry, "execute", boom)
+    body = client.post(f"/v1/approvals/{ap_id}/approve", json={"decided_by": "ops"}).json()
+    assert body["status"] == "approved"
+    assert body["result"] == {"error": "execution failed (RuntimeError)"}
+    entry = client.get(f"/v1/audit/entries/{body['audit_id']}").json()
+    assert "execution failed" in entry["reasons"][0]
+    assert client.post(f"/v1/approvals/{ap_id}/approve", json={}).status_code == 409
+
+
+def test_approving_state_is_shown_as_pending(call_tool, client, db):
+    ap_id = _refund(call_tool, 5000)["approval_id"]
+    db.get(Approval, ap_id).status = "approving"
+    db.commit()
+    assert client.get(f"/v1/approvals/{ap_id}").json()["status"] == "pending"
+    poll = client.get(f"/v1/tools/calls/{ap_id}", headers=auth_headers("billing-agent")).json()
+    assert poll["status"] == "pending_approval"
+    assert client.post(f"/v1/approvals/{ap_id}/deny", json={}).status_code == 409

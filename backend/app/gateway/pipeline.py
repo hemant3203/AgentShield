@@ -422,7 +422,8 @@ class Gateway:
         entry_id = approval.decision_entry_id or approval.request_entry_id
         entry = db.get(AuditEntry, entry_id) if entry_id else None
         steps = [Step(**st) for st in json.loads(entry.steps)] if entry else []
-        decision = "pending" if approval.status == "pending" else approval.status
+        # "approving" (claimed, tool running) still looks pending to the agent.
+        decision = "pending" if approval.status in ("pending", "approving") else approval.status
         result = json.loads(approval.result) if approval.result else None
         return ToolCallResponse(
             call_id=entry.id if entry else 0,

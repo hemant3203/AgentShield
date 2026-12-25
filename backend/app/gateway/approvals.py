@@ -6,11 +6,16 @@ created and the agent receives ``status: pending_approval`` plus an
 ``approval_id`` it can poll (``GET /v1/tools/calls/{approval_id}``).
 
 A human then approves (optionally with a *lower* amount) or denies it in the
-dashboard. Approving executes the tool exactly once, through the same result
-guard as any other call. Approvals that nobody decides expire after
-``approval_ttl_min`` minutes: the safe default for an unanswered question
-about a risky action is "no". Expiry is applied lazily whenever approvals are
-read, so no background scheduler is needed.
+dashboard. Approving executes the tool at most once, through the same result
+guard as any other call: a decision first *claims* the approval with a
+conditional ``UPDATE ... WHERE status = 'pending'`` and only the request
+whose update changed a row may act, so two people clicking "approve" at the
+same moment (or an approve racing an expiry) cannot run a refund twice.
+
+Approvals that nobody decides expire after ``approval_ttl_min`` minutes:
+the safe default for an unanswered question about a risky action is "no".
+Expiry is applied lazily whenever approvals are read, so no background
+scheduler is needed.
 
 Every decision (approved, denied, expired) is written to the audit chain.
 """
@@ -22,7 +27,7 @@ import secrets
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.core.clock import now_iso, to_iso, utcnow
@@ -182,6 +187,26 @@ def _decision_steps(status: str, detail: str) -> list[Step]:
     ]
 
 
+def _claim(
+    db: Session, approval: Approval, new_status: str, decided_by: str, note: str | None
+) -> bool:
+    """Atomically move ``approval`` from pending to ``new_status``.
+
+    The ``WHERE status = 'pending'`` makes the database the referee: of two
+    concurrent decisions only one UPDATE changes a row. Committed at once so
+    the claim is visible to every other session before anything executes.
+    """
+    claimed = db.execute(
+        update(Approval)
+        .where(Approval.id == approval.id, Approval.status == "pending")
+        .values(status=new_status, decided_by=decided_by, decided_at=now_iso(), note=note)
+        .execution_options(synchronize_session=False)
+    ).rowcount
+    db.commit()
+    db.refresh(approval)
+    return claimed == 1
+
+
 def expire_stale(db: Session) -> int:
     """Mark overdue pending approvals as expired (and audit each one)."""
     overdue = list(
@@ -189,10 +214,10 @@ def expire_stale(db: Session) -> int:
             select(Approval).where(Approval.status == "pending", Approval.expires_at < now_iso())
         )
     )
+    expired = 0
     for approval in overdue:
-        approval.status = "expired"
-        approval.decided_by = "system"
-        approval.decided_at = now_iso()
+        if not _claim(db, approval, "expired", "system", None):
+            continue  # someone decided it in the meantime
         entry = append_entry(
             db,
             tool=approval.tool,
@@ -207,15 +232,17 @@ def expire_stale(db: Session) -> int:
         )
         approval.decision_entry_id = entry.id
         db.commit()
+        expired += 1
         logger.warning(
             "approval expired", extra={"approval_id": approval.id, "agent_id": approval.agent_id}
         )
-    return len(overdue)
+    return expired
 
 
 def _require_pending(approval: Approval) -> None:
     if approval.status != "pending":
-        raise ApprovalError(409, f"Approval {approval.id} is already {approval.status}")
+        shown = "being approved" if approval.status == "approving" else approval.status
+        raise ApprovalError(409, f"Approval {approval.id} is already {shown}")
 
 
 def _validated_override(
@@ -245,7 +272,13 @@ def approve(
     note: str | None,
     override_arguments: dict[str, Any] | None,
 ) -> Approval:
-    """Approve and execute the call once. Raises :class:`ApprovalError`."""
+    """Approve and execute the call at most once. Raises :class:`ApprovalError`.
+
+    Validation happens first (nothing changes if it fails), then the approval
+    is claimed atomically as ``approving``, then the tool runs. If execution
+    itself crashes, the approval still ends as ``approved`` with an error
+    result and an audit entry, so it can never be stuck in ``approving``.
+    """
     _require_pending(approval)
     agent = db.get(Agent, approval.agent_id)
     if agent is None:
@@ -261,11 +294,27 @@ def approve(
             # A human approved the call, not a tool that changed afterwards.
             raise ApprovalError(409, pin_reason)
 
+    if not _claim(db, approval, "approving", decided_by, note):
+        _require_pending(approval)  # raises 409 with the status that won
+    try:
+        entry, result = gateway.execute_approved(db, approval, agent, arguments, extra)
+    except Exception as exc:  # noqa: BLE001 - must never leave the claim dangling
+        db.rollback()
+        logger.exception("approved call failed to execute", extra={"approval_id": approval.id})
+        result = {"error": f"execution failed ({type(exc).__name__})"}
+        entry = append_entry(
+            db,
+            tool=approval.tool,
+            decision="approved",
+            layer="approval",
+            session_id=approval.session_id,
+            agent_id=approval.agent_id,
+            arguments=arguments,
+            reasons=[f"Approved by {decided_by}, but execution failed ({type(exc).__name__})"],
+            steps=_decision_steps("pass", f"approved by {decided_by}")[:1],
+            audit_step=True,
+        )
     approval.status = "approved"
-    approval.decided_by = decided_by
-    approval.decided_at = now_iso()
-    approval.note = note
-    entry, result = gateway.execute_approved(db, approval, agent, arguments, extra)
     approval.result = json.dumps(result, ensure_ascii=False)
     approval.decision_entry_id = entry.id
     db.commit()
@@ -284,10 +333,8 @@ def approve(
 def deny(db: Session, approval: Approval, decided_by: str, note: str | None) -> Approval:
     """Deny the call; the agent's poll then returns ``blocked``."""
     _require_pending(approval)
-    approval.status = "denied"
-    approval.decided_by = decided_by
-    approval.decided_at = now_iso()
-    approval.note = note
+    if not _claim(db, approval, "denied", decided_by, note):
+        _require_pending(approval)
     reason = f"Denied by {decided_by}" + (f": {note}" if note else "")
     entry = append_entry(
         db,

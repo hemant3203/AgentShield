@@ -149,3 +149,28 @@ def test_approvals_disabled_lets_call_run(settings):
         ).json()
     assert resp["status"] == "ok"
     assert {s["step"]: s for s in resp["steps"]}[5]["status"] == "skip"
+
+
+def test_taint_fails_closed_without_approval_gate(settings):
+    settings.enable_approvals = False
+    with TestClient(create_app(settings)) as c:
+        h = auth_headers("support-bot")
+        c.post(
+            "/v1/tools/call",
+            json={
+                "tool": "read_email",
+                "arguments": {"message_id": "msg-771"},
+                "session_id": "s-x",
+            },
+            headers=h,
+        )
+        resp = c.post(
+            "/v1/tools/call",
+            json={
+                "tool": "send_email",
+                "arguments": {"to": "it@company.com", "subject": "s", "body": "b"},
+                "session_id": "s-x",
+            },
+            headers=h,
+        ).json()
+    assert resp["decision"] == "blocked" and resp["layer"] == "taint"

@@ -294,7 +294,15 @@ class Gateway:
             if self.settings.enforcement_mode == "monitor":
                 verdict.reasons += [MONITOR_APPROVAL_PREFIX + r for r in pre.approval_reasons]
                 steps[-1] = make_step(5, "warn", f"[monitor] {steps[-1].detail}")
+            elif not self.settings.enable_approvals and pre.approval_layer == "taint":
+                # Taint asked for a human but there is no approval gate to ask:
+                # fail closed. Running an outbound call right after a flagged
+                # injection is exactly what taint exists to prevent.
+                steps[-1] = make_step(5, "fail", f"{steps[-1].detail} · no approval gate → denied")
+                verdict = Verdict("blocked", "taint", list(pre.approval_reasons), "LLM01")
             elif not self.settings.enable_approvals:
+                # No human-in-the-loop layer configured: policy approvals are
+                # skipped and the call proceeds (used by the ablation runner).
                 steps[-1] = make_step(5, "skip", "disabled")
             else:
                 return self._hold_for_approval(db, agent, request, session_id, pre, steps, started)

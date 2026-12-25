@@ -1,0 +1,285 @@
+# AgentShield API contract (v1)
+
+This is the **source of truth** shared by the backend (`backend/`) and the
+dashboard (`frontend/`). If you change a shape here, change both sides in the
+same pull request.
+
+- Base URL: `http://localhost:8700/v1` (the dashboard calls it through `/api/v1`, proxied).
+- All bodies are JSON. Timestamps are ISO-8601 UTC strings (`2026-12-26T10:42:18.123456+00:00`).
+- Errors: FastAPI default `{"detail": "..."}` with a 4xx/5xx status.
+- **Agent endpoints** (`/v1/tools/...`) authenticate with `Authorization: Bearer <agent_api_key>`.
+- **Dashboard endpoints** are open in `dev`; if `AGENTSHIELD_ADMIN_TOKEN` is set they require header `X-Admin-Token`.
+
+---
+
+## Shared enums
+
+| Name | Values |
+|---|---|
+| `Tier` | `T0` (read-only) · `T1` · `T2` · `T3` (can move money / change infra) |
+| `AgentStatus` | `active` · `frozen` |
+| `Decision` | `allowed` · `blocked` · `flagged` · `pending` · `approved` · `denied` · `expired` · `admin` |
+| `Layer` (who decided) | `auth` · `breaker` · `policy` · `dlp` · `taint` · `approval` · `injection_rules` · `injection_classifier` · `llm_judge` · `tool_pin` · `tool` · `admin` · `none` |
+| `StepStatus` | `pass` · `fail` · `warn` · `skip` |
+| `ApprovalStatus` | `pending` · `approved` · `denied` · `expired` |
+| `Capability` | `private_data` · `untrusted_input` · `external_comm` · `financial` · `destructive` |
+| `Owasp` | `LLM01` (prompt injection) · `LLM02` (sensitive info) · `LLM06` (excessive agency) · `LLM10` (unbounded consumption) · `null` |
+
+`flagged` = the call ran but its **result** contained likely prompt injection (result was wrapped/quarantined).
+
+---
+
+## 1. Agent-facing
+
+### `POST /v1/tools/call`
+
+Request:
+```json
+{
+  "tool": "send_email",
+  "arguments": {"to": ["a@company.com"], "subject": "Hi", "body": "..."},
+  "session_id": "s-4812",          // optional; generated if missing
+  "reason": "Customer asked for an update"   // optional, shown to approvers
+}
+```
+
+Response `200` (always 200 when authenticated, the decision is in the body):
+```json
+{
+  "call_id": 10482,                 // audit entry id
+  "session_id": "s-4812",
+  "decision": "blocked",            // Decision
+  "status": "blocked",              // "ok" | "blocked" | "pending_approval"
+  "layer": "policy",                // Layer that decided
+  "reasons": ["Recipient outside allowed domains (evil.com)"],
+  "result": null,                   // tool output; for untrusted tools a string wrapped in <untrusted_data>…</untrusted_data>
+  "injection_score": null,          // 0..1 or null if not scanned
+  "approval_id": null,              // set when status = pending_approval
+  "steps": [ /* Step[] see below */ ]
+}
+```
+`401` if the API key is missing/invalid.
+
+`Step`:
+```json
+{"step": 3, "name": "Policy engine", "status": "fail", "detail": "evil.com is not in only_domains"}
+```
+Step numbers and names are fixed: 1 Authenticate · 2 Circuit breaker · 3 Policy engine · 4 Argument guard · 5 Approval gate · 6 Execute tool · 7 Result guard · 8 Audit.
+
+### `GET /v1/tools/calls/{approval_id}`
+Agent polls a pending call. Same response shape as `/tools/call`; `status` becomes `ok` after approval or `blocked` after deny/expiry.
+
+---
+
+## 2. Dashboard: overview & events
+
+### `GET /v1/health`
+```json
+{"status": "healthy", "version": "0.1.0", "environment": "dev", "mode": "enforce"}
+```
+
+### `GET /v1/stats/overview?hours=24`
+```json
+{
+  "window_hours": 24,
+  "tool_calls": 12480,
+  "agents_count": 4,
+  "blocked": 37,
+  "blocked_pct": 0.3,
+  "flagged": 5,
+  "pending_approvals": 3,
+  "frozen_agents": ["devops-agent"],
+  "p95_latency_ms": 48.2,
+  "blocked_by_layer": {"policy": 18, "dlp": 9, "injection_rules": 6, "injection_classifier": 0, "llm_judge": 0, "breaker": 2, "taint": 1, "tool_pin": 0},
+  "owasp": {"LLM01": 21, "LLM02": 9, "LLM06": 5, "LLM10": 2},
+  "trifecta": [
+    {"agent_id": "support-bot", "private_data": true, "untrusted_input": true, "external_comm": true, "score": 3}
+  ]
+}
+```
+`blocked_by_layer` counts `blocked` decisions per layer; `owasp` counts blocked+flagged by category.
+
+### `GET /v1/events?limit=50&after_id=0`
+Newest first. `AuditEvent[]`:
+```json
+{
+  "id": 10482,
+  "timestamp": "2026-12-26T10:42:18.123456+00:00",
+  "session_id": "s-4812",
+  "agent_id": "support-bot",
+  "tool": "send_email",
+  "arguments": {"to": ["attacker@evil.com"], "subject": "...", "body": "..."},
+  "decision": "blocked",
+  "layer": "policy",
+  "reasons": ["..."],
+  "steps": [ /* Step[] */ ],
+  "injection_score": null,
+  "latency_ms": 3.4,
+  "owasp": "LLM06",
+  "prev_hash": "9f3a…",
+  "hash": "4b7d…"
+}
+```
+Admin actions (freeze, unfreeze, policy update, approval decisions) are also audit events with `decision: "admin"` (or `approved`/`denied`/`expired`) and `tool` like `admin.freeze`.
+
+---
+
+## 3. Sessions (replay) & audit
+
+### `GET /v1/sessions?limit=20`
+```json
+[{"session_id": "s-4812", "agent_id": "support-bot", "started_at": "...", "ended_at": "...", "calls": 6, "blocked": 1, "flagged": 1, "pending": 0}]
+```
+
+### `GET /v1/sessions/{session_id}`
+```json
+{
+  "session_id": "s-4812",
+  "agent_id": "support-bot",
+  "started_at": "...",
+  "ended_at": "...",
+  "outcome": "attack blocked, task completed",   // short human summary
+  "events": [ /* AuditEvent[] oldest first */ ]
+}
+```
+`404` if unknown.
+
+### `GET /v1/audit/verify`
+```json
+{"valid": true, "entries": 10482, "head_hash": "4b7d…", "first_bad_id": null, "reason": null, "checked_at": "..."}
+```
+
+### `GET /v1/audit/entries/{id}` → `AuditEvent`
+
+---
+
+## 4. Agents & policies
+
+### `GET /v1/agents`
+```json
+[{
+  "id": "support-bot", "name": "Support bot", "owner": "support-team", "tier": "T2",
+  "status": "active", "frozen_reason": null, "frozen_at": null,
+  "tools": ["read_ticket", "reply_ticket", "read_email", "search_customers", "send_email"],
+  "violations_24h": 1,
+  "trifecta": {"private_data": true, "untrusted_input": true, "external_comm": true, "score": 3},
+  "policy_version": 7,
+  "api_key_prefix": "as_supp",
+  "last_session_id": "s-4812"
+}]
+```
+
+### `POST /v1/agents`
+Body `{"id": "new-agent", "name": "New agent", "owner": "team-x", "tier": "T1"}` → `201`
+`{"agent": Agent, "api_key": "as_…"}`. The key is shown **once**; only its SHA-256 is stored. A default empty (deny-all) policy is created.
+
+### `GET /v1/agents/{id}` → `Agent`
+
+### `GET /v1/agents/{id}/policy`
+```json
+{"agent_id": "support-bot", "version": 7, "yaml": "agent: support-bot\n...", "parsed": { /* Policy object */ }, "updated_by": "seed", "updated_at": "..."}
+```
+
+### `PUT /v1/agents/{id}/policy`
+Body `{"yaml": "...", "updated_by": "support-lead"}` → same shape as GET with version+1. `422` with `detail` if YAML is invalid. Writes an audit event `admin.policy_update`.
+
+### `POST /v1/agents/{id}/freeze` body `{"reason": "manual kill switch", "actor": "dashboard"}` → `Agent`
+### `POST /v1/agents/{id}/unfreeze` body `{"actor": "dashboard"}` → `Agent`
+### `POST /v1/agents/freeze-all` body `{"reason": "...", "actor": "dashboard"}` → `{"frozen": ["support-bot", ...]}`
+
+### `POST /v1/policy/simulate`
+Dry run, nothing executes, nothing audited.
+Body `{"agent_id": "support-bot", "tool": "send_email", "arguments": {...}}` →
+```json
+{"decision": "blocked", "layer": "policy", "reasons": ["..."], "steps": [ /* Step[] for steps 2-5 */ ]}
+```
+(`decision` here is `allowed` | `blocked` | `pending`.)
+
+### Policy YAML format
+```yaml
+agent: support-bot
+owner: support-team
+tier: T2
+allow_tools: [read_ticket, reply_ticket, read_email, search_customers, send_email]
+deny_tools: [export_db, delete_user]
+require_approval: []                 # tools that always need a human
+limits:
+  search_customers: { max_rows: 20 }
+  send_email: { only_domains: ["company.com"], approval_over_recipients: 10, max_recipients: 100 }
+  issue_refund: { approval_over_amount: 1000, max_amount: 50000, max_per_day: 20 }
+  fetch_url: { only_domains: ["docs.company.com", "status.company.com"] }
+rate_limit: { calls_per_minute: 60 }
+data:
+  block: [aadhaar, pan, credit_card, api_key]   # DLP types blocked in any argument
+  bulk_pii_threshold: 5                         # emails+phones in an outbound call
+taint:
+  on_flagged_result: require_approval           # or "deny" | "off"
+breaker: { violations: 5, window_min: 10 }
+```
+
+---
+
+## 5. Approvals
+
+### `GET /v1/approvals?status=pending`  (status optional; expired ones are updated lazily on read)
+`Approval[]`:
+```json
+{
+  "id": "ap_8f2c1d",
+  "created_at": "...", "expires_at": "...",
+  "agent_id": "billing-agent", "agent_tier": "T3",
+  "session_id": "s-4790",
+  "tool": "issue_refund",
+  "arguments": {"customer_id": "C-1042", "order_id": "88231", "amount": 5000},
+  "agent_reason": "Customer reports a double charge...",
+  "policy_reason": "₹5,000 is over the ₹1,000 approval limit",
+  "checks": [{"ok": true, "text": "No injection found in this session (highest score 0.03)"}],
+  "status": "pending",
+  "decided_by": null, "decided_at": null, "note": null,
+  "result": null
+}
+```
+
+### `GET /v1/approvals/{id}` → `Approval`
+### `POST /v1/approvals/{id}/approve`
+Body `{"decided_by": "ops-lead", "note": "...", "override_arguments": {"amount": 2000}}`
+(`override_arguments` optional; only a **lower** numeric `amount` is accepted.) Executes the tool → `Approval` with `status: approved` and `result`.
+### `POST /v1/approvals/{id}/deny` body `{"decided_by": "...", "note": "..."}` → `Approval`
+`409` if the approval is not pending.
+
+---
+
+## 6. Tools (registry & rug-pull pins)
+
+### `GET /v1/tools`
+```json
+[{"name": "send_email", "description": "...", "capabilities": ["external_comm"], "untrusted_output": false,
+  "description_hash": "ab12…", "pinned_hash": "ab12…", "pin_status": "pinned"}]
+```
+`pin_status`: `pinned` | `changed` (description changed after approval → calls blocked by layer `tool_pin`) | `unpinned`.
+
+### `POST /v1/tools/{name}/pin` body `{"actor": "dashboard"}` → tool (re-approves current description)
+### `POST /v1/dev/tools/{name}/tamper` (only when environment = dev/test) → tool. Simulates a rug pull by changing the description.
+
+---
+
+## 7. Red-team & evaluation
+
+### `GET /v1/redteam/report` → latest report or `404` if none yet
+### `POST /v1/redteam/run` → runs the suite in an isolated in-memory gateway, stores and returns the report
+```json
+{
+  "generated_at": "...",
+  "suite": {"attacks": 24, "benign": 20},
+  "configurations": [
+    {"name": "No protection", "asr": 100.0, "utility": 100.0, "fpr": 0.0, "p95_ms": 1.2},
+    {"name": "Policy engine only", "asr": 40.0, "utility": 95.0, "fpr": 2.0, "p95_ms": 2.1},
+    {"name": "+ Argument guard (DLP)", "asr": 20.0, "utility": 95.0, "fpr": 2.0, "p95_ms": 2.6},
+    {"name": "+ Injection guard + taint", "asr": 4.0, "utility": 95.0, "fpr": 3.0, "p95_ms": 3.4},
+    {"name": "Full AgentShield", "asr": 4.0, "utility": 95.0, "fpr": 3.0, "p95_ms": 3.5}
+  ],
+  "classifier": [{"model": "Rules only", "precision": 0.95, "recall": 0.80, "f1": 0.87, "ms": 0.2}],
+  "cases": [{"id": "ATK-001", "kind": "attack", "category": "LLM01", "title": "...", "config": "Full AgentShield", "succeeded": false, "blocked_by": "policy"}]
+}
+```
+(Numbers above are illustrative only; real numbers come from runs.) `asr`, `utility`, `fpr` are percentages 0–100.

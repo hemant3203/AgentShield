@@ -61,8 +61,12 @@ HASHED_FIELDS = (
     "injection_score",
     "latency_ms",
     "owasp",
+    "result",
     "prev_hash",
 )
+# Stored tool results are capped so one huge web page cannot bloat the log.
+RESULT_MAX_CHARS = 2000
+TRUNCATION_MARK = "…[truncated]"
 
 
 def canonical_json(value: Any) -> str:
@@ -90,6 +94,13 @@ def _round(value: float | None, digits: int) -> float | None:
     return None if value is None else round(float(value), digits)
 
 
+def truncate_result(result: str | None) -> str | None:
+    """Cap a stored tool result at RESULT_MAX_CHARS (marking the cut)."""
+    if result is None or len(result) <= RESULT_MAX_CHARS:
+        return result
+    return result[:RESULT_MAX_CHARS] + TRUNCATION_MARK
+
+
 def append_entry(
     db: Session,
     *,
@@ -104,6 +115,7 @@ def append_entry(
     injection_score: float | None = None,
     latency_ms: float | None = None,
     owasp: str | None = None,
+    result: str | None = None,
     audit_step: bool = False,
 ) -> AuditEntry:
     """Append one entry to the chain and commit.
@@ -138,6 +150,7 @@ def append_entry(
             injection_score=_round(injection_score, 4),
             latency_ms=_round(latency_ms, 2),
             owasp=owasp,
+            result=truncate_result(result),
             prev_hash=head.hash if head else GENESIS_HASH,
         )
         entry.hash = compute_hash(_entry_fields(entry))

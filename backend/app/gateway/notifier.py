@@ -1,0 +1,51 @@
+"""Owner notifications (flagged injections, frozen agents, approval requests).
+
+Every notification is logged at WARNING. If ``AGENTSHIELD_SLACK_WEBHOOK_URL``
+is set it is also posted to Slack from a background thread, so Slack latency
+never adds to a tool call's latency, and a Slack outage never fails a tool
+call: a security gateway must keep enforcing even when its alert channel is
+down.
+"""
+
+from __future__ import annotations
+
+import threading
+from collections import deque
+from typing import Any
+
+import httpx
+
+from app.core.logging import get_logger
+
+logger = get_logger(__name__)
+
+
+class Notifier:
+    """Sends short alerts to the agent's owner."""
+
+    def __init__(self, slack_webhook_url: str | None = None, timeout_s: float = 3.0) -> None:
+        self.slack_webhook_url = slack_webhook_url
+        self.timeout_s = timeout_s
+        # Recent notifications, kept in memory for tests and debugging.
+        self.sent: deque[dict[str, Any]] = deque(maxlen=200)
+
+    def notify(self, event: str, text: str, **fields: Any) -> None:
+        """Record and dispatch one notification. Never raises."""
+        record = {"event": event, "text": text, **fields}
+        self.sent.append(record)
+        logger.warning("owner notification: %s", text, extra={"event": event, **fields})
+        if self.slack_webhook_url:
+            threading.Thread(target=self._post_slack, args=(record,), daemon=True).start()
+
+    def _post_slack(self, record: dict[str, Any]) -> None:
+        owner = record.get("owner")
+        prefix = f"[AgentShield] {record['event']}" + (f" (owner: {owner})" if owner else "")
+        try:
+            resp = httpx.post(
+                self.slack_webhook_url or "",
+                json={"text": f"{prefix}: {record['text']}"},
+                timeout=self.timeout_s,
+            )
+            resp.raise_for_status()
+        except Exception:  # noqa: BLE001 - alerts are best effort by design
+            logger.exception("slack notification failed", extra={"event": record["event"]})

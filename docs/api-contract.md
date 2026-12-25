@@ -116,10 +116,13 @@ Newest first. `AuditEvent[]`:
   "injection_score": null,
   "latency_ms": 3.4,
   "owasp": "LLM06",
+  "result": null,                   // string | null, see below
   "prev_hash": "9f3a…",
   "hash": "4b7d…"
 }
 ```
+`result` (optional, `string | null`): for tools with untrusted output (emails, tickets, web pages) the tool output exactly as returned to the agent, i.e. wrapped in `<untrusted_data>` or replaced by the quarantine notice, truncated to 2000 chars with `…[truncated]` appended. `null` for every other tool. It is part of the hashed content, so the replay can show the poisoned text as evidence.
+
 Admin actions (freeze, unfreeze, policy update, approval decisions) are also audit events with `decision: "admin"` (or `approved`/`denied`/`expired`) and `tool` like `admin.freeze`.
 
 ---

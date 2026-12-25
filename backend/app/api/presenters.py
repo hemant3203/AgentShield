@@ -57,6 +57,7 @@ def audit_event_out(entry: AuditEntry) -> AuditEvent:
         injection_score=entry.injection_score,
         latency_ms=entry.latency_ms,
         owasp=entry.owasp,  # type: ignore[arg-type]
+        result=entry.result,
         prev_hash=entry.prev_hash,
         hash=entry.hash,
     )

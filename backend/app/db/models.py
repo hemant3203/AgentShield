@@ -82,6 +82,9 @@ class AuditEntry(Base):
     injection_score: Mapped[float | None] = mapped_column(Float, default=None)
     latency_ms: Mapped[float | None] = mapped_column(Float, default=None)
     owasp: Mapped[str | None] = mapped_column(String(8), default=None)
+    # What an untrusted tool returned to the agent (wrapped/quarantined,
+    # truncated), so the replay can show the poisoned content. NULL otherwise.
+    result: Mapped[str | None] = mapped_column(Text, default=None)
     prev_hash: Mapped[str] = mapped_column(String(64))
     hash: Mapped[str] = mapped_column(String(64), unique=True)
 

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, PositiveInt, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PositiveInt, field_validator, model_validator
 
 from app.schemas.common import Layer, Step, Tier
 
@@ -47,6 +47,12 @@ class DataRules(_Strict):
 class TaintRules(_Strict):
     # What happens to external_comm calls after a session saw a flagged result.
     on_flagged_result: Literal["require_approval", "deny", "off"] = "require_approval"
+
+    @field_validator("on_flagged_result", mode="before")
+    @classmethod
+    def _yaml_off(cls, value: object) -> object:
+        # YAML 1.1 reads an unquoted `off` as the boolean False; accept it.
+        return "off" if value is False else value
 
 
 class BreakerRules(_Strict):

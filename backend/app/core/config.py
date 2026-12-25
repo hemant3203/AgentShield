@@ -82,6 +82,9 @@ class Settings(BaseSettings):
     # replaced by a notice so the agent never sees the payload at all.
     injection_flag_threshold: float = 0.5
     injection_quarantine_threshold: float = 0.97
+    # Optional HuggingFace model id for the layer-2 injection classifier
+    # (needs `pip install transformers torch`, not in requirements.txt).
+    injection_model: str | None = None
 
     # ---- Notifications ------------------------------------------------------
     # Optional Slack incoming-webhook URL for owner alerts. Unset = log only.

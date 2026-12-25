@@ -23,6 +23,8 @@ class AuditEvent(BaseModel):
     injection_score: float | None
     latency_ms: float | None
     owasp: Owasp | None
+    # Untrusted tool output as returned to the agent (truncated), else null.
+    result: str | None = None
     prev_hash: str
     hash: str
 

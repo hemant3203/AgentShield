@@ -39,8 +39,16 @@ from app.db.models import Agent
 from app.db.queries import count_calls_today, latest_policy_version
 from app.gateway.audit import append_entry
 from app.gateway.guards.dlp import check_arguments
+from app.gateway.guards.injection import (
+    InjectionGuard,
+    build_classifier,
+    extract_text,
+    quarantine_notice,
+)
+from app.gateway.notifier import Notifier
 from app.gateway.policy import PolicyEngine, load_policy
 from app.gateway.spotlight import spotlight
+from app.gateway.taint import find_taint, taint_effect
 from app.schemas.common import Step
 from app.schemas.policy import Policy, SimulateResponse
 from app.schemas.tools import ToolCallRequest, ToolCallResponse
@@ -107,6 +115,8 @@ class PreCheck:
     frozen: bool = False
     needs_approval: bool = False
     approval_reasons: list[str] = field(default_factory=list)
+    # "approval" when the policy asked for a human, "taint" when taint did.
+    approval_layer: str = "approval"
 
 
 class Gateway:
@@ -118,11 +128,17 @@ class Gateway:
         registry: ToolRegistry,
         world: MockWorld,
         policy_engine: PolicyEngine | None = None,
+        notifier: Notifier | None = None,
+        injection_guard: InjectionGuard | None = None,
     ) -> None:
         self.settings = settings
         self.registry = registry
         self.world = world
         self.policy_engine = policy_engine or PolicyEngine()
+        self.notifier = notifier or Notifier(settings.slack_webhook_url)
+        self.injection_guard = injection_guard or InjectionGuard(
+            build_classifier(settings.injection_model)
+        )
 
     # ------------------------------------------------------------------ helpers
 
@@ -142,6 +158,7 @@ class Gateway:
         arguments: dict[str, Any],
         *,
         dry_run: bool,
+        session_id: str | None = None,
     ) -> PreCheck:
         s = self.settings
         steps: list[Step] = []
@@ -202,12 +219,31 @@ class Gateway:
         else:
             steps.append(make_step(4, "skip", "disabled"))
 
+        # ---- Session taint (decided at the approval gate) -----------------------
+        approval_layer = "approval"
+        taint_detail = ""
+        if s.enable_taint and session_id and verdict.decision != "blocked":
+            source = find_taint(db, session_id, agent.id)
+            effect, taint_reason = taint_effect(self.registry.get(tool), policy, source)
+            if source is not None and effect != "none":
+                taint_detail = f"session tainted by step {source.step_index} ({source.tool})"
+            if effect == "deny":
+                verdict = Verdict("blocked", "taint", [taint_reason], "LLM01")
+            elif effect == "approve":
+                needs_approval = True
+                approval_layer = "taint"
+                approval_reasons.append(taint_reason)
+
         # ---- 5. Approval gate ----------------------------------------------------
         if verdict.decision == "blocked":
             needs_approval = False
-            steps.append(make_step(5, "skip", "skipped"))
+            if verdict.layer == "taint":
+                steps.append(make_step(5, "fail", f"{taint_detail} → denied"))
+            else:
+                steps.append(make_step(5, "skip", "skipped"))
         elif needs_approval:
-            steps.append(make_step(5, "warn", "needs human approval"))
+            detail = f"{taint_detail} → " if taint_detail else ""
+            steps.append(make_step(5, "warn", detail + "needs human approval"))
         else:
             steps.append(make_step(5, "skip", "not required"))
 
@@ -218,6 +254,7 @@ class Gateway:
             row_cap=row_cap,
             needs_approval=needs_approval,
             approval_reasons=approval_reasons,
+            approval_layer=approval_layer,
         )
 
     # -------------------------------------------------------------- public API
@@ -246,15 +283,20 @@ class Gateway:
         steps = [make_step(1, "pass", f"{agent.id}, tier {agent.tier}")]
         policy = self.active_policy(db, agent.id)
 
-        pre = self._pre_execution(db, agent, policy, tool, request.arguments, dry_run=False)
+        pre = self._pre_execution(
+            db, agent, policy, tool, request.arguments, dry_run=False, session_id=session_id
+        )
         steps += pre.steps
         verdict = pre.verdict
 
         if pre.needs_approval:
             # The human approval queue arrives in a later commit; until then a
             # call that needs approval is refused (fail closed, never auto-run).
-            steps[-1] = make_step(5, "fail", "approval gate not available yet")
-            verdict = Verdict("blocked", "approval", pre.approval_reasons, "LLM06")
+            steps[-1] = make_step(
+                5, "fail", f"{steps[-1].detail} · approval gate not available yet"
+            )
+            owasp = "LLM01" if pre.approval_layer == "taint" else "LLM06"
+            verdict = Verdict("blocked", pre.approval_layer, pre.approval_reasons, owasp)
 
         if (
             verdict.decision == "blocked"
@@ -278,8 +320,20 @@ class Gateway:
         steps.append(make_step(6, "pass", self._execution_detail(raw, pre.row_cap, verdict)))
 
         # ---- 7. Result guard ---------------------------------------------------------
-        result = self._result_guard(spec, raw, steps)
-        return self._finish(db, agent, request, session_id, verdict, steps, started, result=result)
+        result, score = self._result_guard(agent, session_id, spec, raw, steps, verdict)
+        return self._finish(
+            db,
+            agent,
+            request,
+            session_id,
+            verdict,
+            steps,
+            started,
+            result=result,
+            injection_score=score,
+            # Keep the (wrapped) untrusted output as evidence for the replay.
+            audit_result=result if spec is not None and spec.untrusted_output else None,
+        )
 
     # ------------------------------------------------------------------ internals
 
@@ -303,15 +357,68 @@ class Gateway:
             return f"executed · {note}"
         return "executed"
 
-    def _result_guard(self, spec: ToolSpec | None, raw: Any, steps: list[Step]) -> Any:
-        """Step 7: wrap untrusted output. Trusted output passes unchanged."""
+    def _result_guard(
+        self,
+        agent: Agent,
+        session_id: str,
+        spec: ToolSpec | None,
+        raw: Any,
+        steps: list[Step],
+        verdict: Verdict,
+    ) -> tuple[Any, float | None]:
+        """Step 7: scan untrusted output, then spotlight it.
+
+        Returns the result the agent receives and the injection score (None
+        when the output is trusted or scanning is disabled). A flagged result
+        updates ``verdict`` in place (decision ``flagged``).
+        """
         if spec is None or not spec.untrusted_output:
             steps.append(make_step(7, "skip", "trusted output"))
-            return raw
+            return raw, None
         # Always spotlight untrusted output, even with the scanner disabled:
         # it costs nothing and tells the agent where outsider text begins.
-        steps.append(make_step(7, "pass", "wrapped as untrusted data"))
-        return spotlight(spec.name, raw)
+        if not self.settings.enable_injection:
+            steps.append(make_step(7, "pass", "scan disabled · wrapped as untrusted data"))
+            return spotlight(spec.name, raw), None
+
+        scan = self.injection_guard.scan(extract_text(raw))
+        s = self.settings
+        if scan.score < s.injection_flag_threshold:
+            steps.append(
+                make_step(7, "pass", f"clean (score {scan.score:.2f}) · wrapped as untrusted data")
+            )
+            return spotlight(spec.name, raw), scan.score
+
+        signals = ", ".join(scan.matched) or scan.layer
+        verdict.decision, verdict.layer, verdict.owasp = "flagged", scan.layer, "LLM01"
+        verdict.reasons.append(
+            f"Likely prompt injection in {spec.name} result (score {scan.score:.2f}): {signals}"
+        )
+        quarantine = scan.score >= s.injection_quarantine_threshold
+        if quarantine and s.enforcement_mode == "enforce":
+            content: Any = quarantine_notice(spec.name, scan.score)
+            detail = f"quarantined (score {scan.score:.2f}) · owner notified"
+            status = "fail"
+        else:
+            content = raw
+            detail = (
+                f"flagged (score {scan.score:.2f}) · wrapped as untrusted data · owner notified"
+            )
+            if quarantine:
+                detail = "[monitor] would quarantine · " + detail
+            status = "warn"
+        steps.append(make_step(7, status, detail))
+        self.notifier.notify(
+            "injection_flagged",
+            f"{agent.id} received a likely prompt injection from {spec.name} "
+            f"(score {scan.score:.2f}, session {session_id})",
+            agent_id=agent.id,
+            owner=agent.owner,
+            session_id=session_id,
+            tool=spec.name,
+            score=scan.score,
+        )
+        return spotlight(spec.name, content), scan.score
 
     def _finish(
         self,
@@ -326,6 +433,7 @@ class Gateway:
         result: Any = None,
         injection_score: float | None = None,
         approval_id: str | None = None,
+        audit_result: str | None = None,
     ) -> ToolCallResponse:
         """Step 8: audit the call and build the response."""
         latency_ms = (time.perf_counter() - started) * 1000
@@ -343,6 +451,7 @@ class Gateway:
             injection_score=injection_score,
             latency_ms=latency_ms,
             owasp=verdict.owasp,
+            result=audit_result,
             audit_step=True,
         )
         log = logger.warning if verdict.decision == "blocked" else logger.info

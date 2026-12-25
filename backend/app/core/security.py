@@ -50,8 +50,9 @@ def hashes_match(a: str, b: str) -> bool:
 def require_admin(request: Request, x_admin_token: str | None = Header(default=None)) -> None:
     """FastAPI dependency guarding dashboard endpoints.
 
-    Open when ``AGENTSHIELD_ADMIN_TOKEN`` is unset (local development);
-    otherwise the header must match exactly.
+    Open when ``AGENTSHIELD_ADMIN_TOKEN`` is unset, which Settings only allows
+    in dev/test (a prod gateway refuses to start without a token); otherwise
+    the header must match exactly.
     """
     expected: str | None = request.app.state.settings.admin_token
     if not expected:

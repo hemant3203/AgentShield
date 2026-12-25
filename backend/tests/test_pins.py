@@ -2,6 +2,7 @@
 
 from fastapi.testclient import TestClient
 
+from app.core.config import Settings
 from app.main import create_app
 from tests.conftest import auth_headers
 
@@ -58,9 +59,16 @@ def test_unknown_tool_is_404(client):
 
 
 def test_dev_router_absent_in_prod(settings):
-    prod = settings.model_copy(update={"environment": "prod"})
+    prod = Settings(
+        environment="prod",
+        database_url=settings.database_url,
+        admin_token="t0ken",
+        seed_demo_data=False,
+        log_level="WARNING",
+    )
     with TestClient(create_app(prod)) as c:
-        assert c.post("/v1/dev/tools/send_email/tamper").status_code == 404
+        resp = c.post("/v1/dev/tools/send_email/tamper", headers={"X-Admin-Token": "t0ken"})
+        assert resp.status_code == 404
 
 
 def test_pins_disabled_lets_tampered_tool_run(settings):

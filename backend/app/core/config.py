@@ -15,7 +15,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # backend/ folder, used to resolve default paths independent of the working dir
@@ -91,6 +91,30 @@ class Settings(BaseSettings):
     # ---- Notifications ------------------------------------------------------
     # Optional Slack incoming-webhook URL for owner alerts. Unset = log only.
     slack_webhook_url: str | None = None
+
+    @model_validator(mode="after")
+    def _safe_for_production(self) -> Settings:
+        """Refuse to start a production gateway with known-unsafe defaults.
+
+        An open dashboard lets anyone unfreeze agents, approve refunds and
+        rewrite policies; demo seeding creates agents whose API keys are
+        public (they are in the git history). Both are fine on a laptop and
+        never acceptable in prod, so fail loudly at start-up instead.
+        """
+        if self.environment != "prod":
+            return self
+        problems = []
+        if not self.admin_token:
+            problems.append(
+                "AGENTSHIELD_ADMIN_TOKEN must be set (otherwise the dashboard API is open)"
+            )
+        if self.seed_demo_data:
+            problems.append(
+                "AGENTSHIELD_SEED_DEMO_DATA must be false (demo agents have public API keys)"
+            )
+        if problems:
+            raise ValueError("Unsafe production settings: " + "; ".join(problems))
+        return self
 
 
 @lru_cache

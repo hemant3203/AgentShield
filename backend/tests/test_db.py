@@ -86,3 +86,26 @@ def test_layer_toggles_default_on():
 def test_cors_origins_accepts_json_list(monkeypatch):
     monkeypatch.setenv("AGENTSHIELD_CORS_ORIGINS", '["http://example.test"]')
     assert Settings().cors_origins == ["http://example.test"]
+
+
+# ---- Regression: unsafe production settings (code review M6) ----------------
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"seed_demo_data": False}, "AGENTSHIELD_ADMIN_TOKEN"),
+        ({"admin_token": "x"}, "AGENTSHIELD_SEED_DEMO_DATA"),
+    ],
+)
+def test_prod_refuses_unsafe_settings(overrides, message):
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError) as exc:
+        Settings(environment="prod", **overrides)
+    assert message in str(exc.value)
+
+
+def test_prod_with_token_and_no_demo_seed_is_accepted():
+    s = Settings(environment="prod", admin_token="x", seed_demo_data=False)
+    assert s.environment == "prod"

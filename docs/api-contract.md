@@ -8,7 +8,7 @@ same pull request.
 - All bodies are JSON. Timestamps are ISO-8601 UTC strings (`2026-12-26T10:42:18.123456+00:00`).
 - Errors: FastAPI default `{"detail": "..."}` with a 4xx/5xx status.
 - **Agent endpoints** (`/v1/tools/...`) authenticate with `Authorization: Bearer <agent_api_key>`.
-- **Dashboard endpoints** are open in `dev`; if `AGENTSHIELD_ADMIN_TOKEN` is set they require header `X-Admin-Token`.
+- **Dashboard endpoints** require header `X-Admin-Token` whenever `AGENTSHIELD_ADMIN_TOKEN` is set, and are open when it is unset. Unset is only allowed in `dev`/`test`: with `AGENTSHIELD_ENVIRONMENT=prod` the gateway refuses to start without a token (or with demo seeding on).
 
 ---
 

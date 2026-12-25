@@ -14,6 +14,8 @@ import { ApiError, toApiError } from '../api/client';
 
 export interface UseActionResult<Args extends unknown[], R> {
   run: (...args: Args) => Promise<R | undefined>;
+  /** Result of the last successful run (e.g. the audit verification result). */
+  data: R | undefined;
   pending: boolean;
   error: ApiError | null;
   /** Clear a previous error, e.g. when the user edits the form again. */
@@ -25,6 +27,7 @@ export function useAction<Args extends unknown[], R>(
 ): UseActionResult<Args, R> {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<ApiError | null>(null);
+  const [data, setData] = useState<R | undefined>(undefined);
   // Keep the latest action without changing `run`'s identity every render.
   const actionRef = useRef(action);
   useEffect(() => {
@@ -35,7 +38,9 @@ export function useAction<Args extends unknown[], R>(
     setPending(true);
     setError(null);
     try {
-      return await actionRef.current(...args);
+      const result = await actionRef.current(...args);
+      setData(result);
+      return result;
     } catch (err) {
       setError(toApiError(err));
       return undefined;
@@ -46,5 +51,5 @@ export function useAction<Args extends unknown[], R>(
 
   const reset = useCallback(() => setError(null), []);
 
-  return { run, pending, error, reset };
+  return { run, data, pending, error, reset };
 }

@@ -23,7 +23,7 @@ export default function BarRow({ label, value, max, layout = 'stacked' }: BarRow
   if (layout === 'inline') {
     return (
       <div className="flex items-center gap-2.5" aria-label={`${label}: ${value}`}>
-        <span className="w-56 shrink-0 truncate" title={label}>{label}</span>
+        <span className="w-40 shrink-0 truncate sm:w-56" title={label}>{label}</span>
         <div className="h-3 flex-1 rounded-sm bg-zinc-200" aria-hidden="true">
           <div className="h-3 rounded-sm bg-zinc-700" style={{ width: `${pct}%` }} />
         </div>

@@ -40,12 +40,22 @@ class Notifier:
     def _post_slack(self, record: dict[str, Any]) -> None:
         owner = record.get("owner")
         prefix = f"[AgentShield] {record['event']}" + (f" (owner: {owner})" if owner else "")
+        # The webhook URL is itself the secret, and httpx exception messages
+        # and tracebacks contain it. Log only the error type / status code.
         try:
             resp = httpx.post(
                 self.slack_webhook_url or "",
                 json={"text": f"{prefix}: {record['text']}"},
                 timeout=self.timeout_s,
             )
-            resp.raise_for_status()
-        except Exception:  # noqa: BLE001 - alerts are best effort by design
-            logger.exception("slack notification failed", extra={"event": record["event"]})
+        except Exception as exc:  # noqa: BLE001 - alerts are best effort by design
+            logger.error(
+                "slack notification failed",
+                extra={"event": record["event"], "error": type(exc).__name__},
+            )
+            return
+        if resp.status_code >= 400:
+            logger.error(
+                "slack notification rejected",
+                extra={"event": record["event"], "status": resp.status_code},
+            )

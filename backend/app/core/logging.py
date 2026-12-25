@@ -91,6 +91,10 @@ def configure_logging(level: str = "INFO", json_logs: bool = False) -> None:
 
     # Uvicorn's access log duplicates our own request log line; keep it quiet.
     logging.getLogger("uvicorn.access").setLevel(logging.WARNING)
+    # httpx/httpcore log full request URLs at INFO/DEBUG. Outbound URLs can be
+    # secrets (a Slack webhook URL *is* the credential), so keep them quiet.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
 
 
 def get_logger(name: str) -> logging.Logger:

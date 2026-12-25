@@ -47,6 +47,9 @@ class DataRules(_Strict):
 class TaintRules(_Strict):
     # What happens to external_comm calls after a session saw a flagged result.
     on_flagged_result: Literal["require_approval", "deny", "off"] = "require_approval"
+    # A poisoned result also taints the agent's calls in *other* sessions for
+    # this many minutes (session ids are agent-chosen and can be changed).
+    window_min: PositiveInt = 30
 
     @field_validator("on_flagged_result", mode="before")
     @classmethod

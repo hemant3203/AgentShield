@@ -14,4 +14,5 @@ data:
   bulk_pii_threshold: 5
 taint:
   on_flagged_result: deny
+  window_min: 30                                # also taints other sessions this long
 breaker: { violations: 5, window_min: 10 }

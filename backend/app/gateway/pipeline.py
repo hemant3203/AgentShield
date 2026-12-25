@@ -219,14 +219,22 @@ class Gateway:
         else:
             steps.append(make_step(4, "skip", "disabled"))
 
-        # ---- Session taint (decided at the approval gate) -----------------------
+        # ---- Taint (decided at the approval gate) --------------------------------
+        # Not evaluated by the simulator (dry_run): it has no call history.
         approval_layer = "approval"
         taint_detail = ""
-        if s.enable_taint and session_id and verdict.decision != "blocked":
-            source = find_taint(db, session_id, agent.id)
+        if s.enable_taint and not dry_run and verdict.decision != "blocked":
+            source = find_taint(
+                db,
+                agent_id=agent.id,
+                session_id=session_id,
+                threshold=s.injection_flag_threshold,
+                window_min=policy.taint.window_min,
+            )
             effect, taint_reason = taint_effect(self.registry.get(tool), policy, source)
             if source is not None and effect != "none":
-                taint_detail = f"session tainted by step {source.step_index} ({source.tool})"
+                scope = "session" if source.same_session else "agent"
+                taint_detail = f"{scope} tainted by {source.describe()}"
             if effect == "deny":
                 verdict = Verdict("blocked", "taint", [taint_reason], "LLM01")
             elif effect == "approve":
@@ -262,7 +270,11 @@ class Gateway:
     def simulate(
         self, db: Session, agent: Agent, tool: str, arguments: dict[str, Any]
     ) -> SimulateResponse:
-        """Dry run of steps 2-5. Nothing executes, nothing is audited."""
+        """Dry run of steps 2-5. Nothing executes, nothing is audited.
+
+        Taint is not simulated: it depends on the agent's recent call history,
+        which a dry run deliberately ignores.
+        """
         pre = self._pre_execution(
             db, agent, self.active_policy(db, agent.id), tool, arguments, dry_run=True
         )

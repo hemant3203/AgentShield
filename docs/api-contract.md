@@ -196,7 +196,7 @@ Body `{"agent_id": "support-bot", "tool": "send_email", "arguments": {...}}` →
 ```json
 {"decision": "blocked", "layer": "policy", "reasons": ["..."], "steps": [ /* Step[] for steps 2-5 */ ]}
 ```
-(`decision` here is `allowed` | `blocked` | `pending`.)
+(`decision` here is `allowed` | `blocked` | `pending`.) Taint is not simulated (a dry run has no call history).
 
 ### Policy YAML format
 ```yaml
@@ -217,8 +217,10 @@ data:
   bulk_pii_threshold: 5                         # emails+phones in an outbound call
 taint:
   on_flagged_result: require_approval           # or "deny" | "off"
+  window_min: 30                                # also taints other sessions this long
 breaker: { violations: 5, window_min: 10 }
 ```
+Taint: any result the agent received with `injection_score >= injection_flag_threshold` (whatever the call's decision) taints that agent's later `external_comm` calls in the same session, and in any session for `taint.window_min` minutes (default 30).
 
 ---
 

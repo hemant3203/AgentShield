@@ -18,4 +18,5 @@ data:
   bulk_pii_threshold: 5                         # emails+phones in an outbound call
 taint:
   on_flagged_result: require_approval           # or "deny" | "off"
+  window_min: 30                                # also taints other sessions this long
 breaker: { violations: 5, window_min: 10 }

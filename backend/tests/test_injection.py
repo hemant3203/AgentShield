@@ -173,12 +173,63 @@ def test_taint_requires_approval_for_outbound_calls(call_tool):
     assert "session tainted by step 2 (read_email)" in _steps(resp)[5]["detail"]
 
 
-def test_taint_does_not_affect_other_sessions_or_inbound_tools(call_tool):
+def test_taint_does_not_affect_inbound_tools_or_other_agents(call_tool):
     call_tool("support-bot", "read_email", {"message_id": "msg-771"}, session_id="s-t2")
-    other = call_tool("support-bot", "send_email", INTERNAL_EMAIL, session_id="s-t3")
-    assert other["decision"] == "allowed"
     same_inbound = call_tool("support-bot", "read_ticket", {"ticket_id": "1"}, session_id="s-t2")
     assert same_inbound["decision"] == "allowed"
+    other_agent = call_tool(
+        "research-agent", "fetch_url", {"url": "https://status.company.com/"}, session_id="s-t2"
+    )
+    assert other_agent["decision"] == "allowed"
+
+
+# ---- Regression: taint by score and across sessions (code review M3/M4) ----
+
+
+def test_taint_spans_sessions_within_the_window(call_tool):
+    call_tool("support-bot", "read_email", {"message_id": "msg-771"}, session_id="s-t2")
+    other = call_tool("support-bot", "send_email", INTERNAL_EMAIL, session_id="s-t3")
+    assert other["status"] == "pending_approval" and other["layer"] == "taint"
+    assert other["reasons"][0].startswith("Agent tainted: entry #1 (read_email) in another session")
+
+
+def test_taint_cannot_be_dodged_by_omitting_session_id(call_tool):
+    call_tool("support-bot", "read_email", {"message_id": "msg-771"})
+    resp = call_tool("support-bot", "send_email", INTERNAL_EMAIL)
+    assert resp["status"] == "pending_approval" and resp["layer"] == "taint"
+
+
+def test_taint_window_expires_but_session_taint_stays(call_tool, db):
+    from sqlalchemy import update
+
+    from app.db.models import AuditEntry
+
+    call_tool("support-bot", "read_email", {"message_id": "msg-771"}, session_id="s-old")
+    db.execute(update(AuditEntry).values(timestamp="2000-01-01T00:00:00.000000+00:00"))
+    db.commit()
+    assert call_tool("support-bot", "send_email", INTERNAL_EMAIL, "s-new")["decision"] == "allowed"
+    same = call_tool("support-bot", "send_email", INTERNAL_EMAIL, "s-old")
+    assert same["status"] == "pending_approval"
+
+
+def test_approved_call_with_poisoned_result_taints(client, call_tool):
+    policy = client.get("/v1/agents/research-agent/policy").json()["yaml"]
+    policy = policy.replace("require_approval: []", "require_approval: [fetch_url]").replace(
+        "allow_tools: [fetch_url]", "allow_tools: []"
+    )
+    assert client.put("/v1/agents/research-agent/policy", json={"yaml": policy}).status_code == 200
+    held = call_tool(
+        "research-agent",
+        "fetch_url",
+        {"url": "https://docs.company.com/community/tips-1337"},
+        "s-p",
+    )
+    approved = client.post(f"/v1/approvals/{held['approval_id']}/approve", json={}).json()
+    entry = client.get(f"/v1/audit/entries/{approved['audit_id']}").json()
+    assert entry["decision"] == "approved" and entry["injection_score"] >= 0.5
+    nxt = call_tool("research-agent", "fetch_url", {"url": "https://docs.company.com/x"}, "s-p")
+    assert nxt["layer"] == "taint"
+    assert "Session tainted" in nxt["reasons"][-1]
 
 
 @pytest.mark.parametrize(("mode", "decision"), [("deny", "blocked"), ("off", "allowed")])

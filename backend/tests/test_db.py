@@ -1,0 +1,88 @@
+"""Database layer: schema creation, model defaults and constraints."""
+
+import pytest
+from sqlalchemy import inspect
+from sqlalchemy.exc import IntegrityError
+
+from app.core.clock import now_iso, parse_iso
+from app.core.config import Settings
+from app.db.models import Agent, PolicyVersion
+from app.db.session import create_db_engine, create_session_factory, init_db
+
+
+def test_startup_creates_all_tables(client, app):
+    tables = set(inspect(app.state.engine).get_table_names())
+    assert {"agents", "policy_versions", "audit_log", "approvals", "tool_pins"} <= tables
+
+
+def test_agent_defaults(db):
+    agent = Agent(
+        id="test-agent",
+        name="Test agent",
+        owner="qa",
+        tier="T1",
+        api_key_hash="0" * 64,
+        api_key_prefix="as_test",
+    )
+    db.add(agent)
+    db.commit()
+    stored = db.get(Agent, "test-agent")
+    assert stored.status == "active"
+    assert stored.frozen_reason is None
+    # created_at is a timezone-aware ISO string
+    assert parse_iso(stored.created_at).tzinfo is not None
+
+
+def test_policy_version_is_unique_per_agent(db):
+    db.add(
+        Agent(id="a", name="A", owner="o", tier="T0", api_key_hash="1" * 64, api_key_prefix="as_a")
+    )
+    db.add(PolicyVersion(agent_id="a", version=1, yaml="agent: a", updated_by="t"))
+    db.commit()
+    db.add(PolicyVersion(agent_id="a", version=1, yaml="agent: a", updated_by="t"))
+    with pytest.raises(IntegrityError):
+        db.commit()
+
+
+def test_in_memory_database_is_shared_across_sessions():
+    # The red-team runner relies on this: StaticPool keeps one connection.
+    engine = create_db_engine("sqlite://")
+    init_db(engine)
+    factory = create_session_factory(engine)
+    with factory() as s1:
+        s1.add(
+            Agent(
+                id="m", name="M", owner="o", tier="T0", api_key_hash="2" * 64, api_key_prefix="as_m"
+            )
+        )
+        s1.commit()
+    with factory() as s2:
+        assert s2.get(Agent, "m") is not None
+
+
+def test_iso_timestamps_sort_lexicographically():
+    a = now_iso()
+    b = now_iso()
+    assert len(a) == len(b) and a <= b
+
+
+def test_layer_toggles_default_on():
+    s = Settings()
+    assert all(
+        [
+            s.enable_policy,
+            s.enable_dlp,
+            s.enable_injection,
+            s.enable_taint,
+            s.enable_approvals,
+            s.enable_breaker,
+            s.enable_tool_pins,
+        ]
+    )
+    assert s.approval_ttl_min == 30
+    assert s.injection_flag_threshold < s.injection_quarantine_threshold
+
+
+def test_cors_origins_accepts_json_list(monkeypatch):
+    monkeypatch.setenv("AGENTSHIELD_CORS_ORIGINS", '["http://example.test"]')
+    assert Settings().cors_origins == ["http://example.test"]

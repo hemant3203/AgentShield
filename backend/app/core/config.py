@@ -50,10 +50,42 @@ class Settings(BaseSettings):
         default_factory=lambda: ["http://localhost:5180", "http://localhost:8780"]
     )
 
+    # ---- Security -----------------------------------------------------------
+    # When set, every dashboard endpoint requires the header ``X-Admin-Token``.
+    # Left unset in local development so the dashboard works out of the box.
+    admin_token: str | None = None
+
     # ---- Gateway behaviour --------------------------------------------------
     # "enforce" blocks; "monitor" (shadow mode) records what would be blocked
     # but lets the call through. Useful when rolling out new policies.
     enforcement_mode: Literal["enforce", "monitor"] = "enforce"
+
+    # Layer toggles. Production keeps all of them on; the red-team ablation
+    # runner switches them off one by one to measure what each layer is worth.
+    enable_policy: bool = True
+    enable_dlp: bool = True
+    enable_injection: bool = True
+    enable_taint: bool = True
+    enable_approvals: bool = True
+    enable_breaker: bool = True
+    enable_tool_pins: bool = True
+
+    # Circuit-breaker defaults, used when an agent's policy has no `breaker:` block.
+    breaker_violations: int = 5
+    breaker_window_min: int = 10
+
+    # Pending approvals expire after this many minutes (the agent is told "no").
+    approval_ttl_min: int = 30
+
+    # Prompt-injection score thresholds (0..1). At or above `flag` the result is
+    # flagged and the owner notified; at or above `quarantine` the result is
+    # replaced by a notice so the agent never sees the payload at all.
+    injection_flag_threshold: float = 0.5
+    injection_quarantine_threshold: float = 0.97
+
+    # ---- Notifications ------------------------------------------------------
+    # Optional Slack incoming-webhook URL for owner alerts. Unset = log only.
+    slack_webhook_url: str | None = None
 
 
 @lru_cache

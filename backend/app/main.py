@@ -13,7 +13,8 @@ from __future__ import annotations
 
 import time
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -22,6 +23,7 @@ from app import __version__
 from app.api.routes import health
 from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging, get_logger, request_id_ctx
+from app.db.session import create_db_engine, create_session_factory, init_db
 
 logger = get_logger(__name__)
 
@@ -33,12 +35,32 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
     configure_logging(settings.log_level, settings.log_json)
 
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        """Start-up/shut-down hook.
+
+        Database work happens here rather than in ``create_app`` so that merely
+        importing ``app.main`` (as tests do) never creates or touches the
+        developer's local database file.
+        """
+        init_db(app.state.engine)
+        logger.info(
+            "AgentShield started",
+            extra={"env": settings.environment, "mode": settings.enforcement_mode},
+        )
+        yield
+        app.state.engine.dispose()
+
     app = FastAPI(
         title="AgentShield Gateway",
         version=__version__,
         description="Zero-trust security and governance gateway for AI agent tool calls.",
+        lifespan=lifespan,
     )
     app.state.settings = settings
+    # Creating an engine does not open a connection yet; that happens lazily.
+    app.state.engine = create_db_engine(settings.database_url)
+    app.state.session_factory = create_session_factory(app.state.engine)
 
     app.add_middleware(
         CORSMiddleware,
@@ -73,11 +95,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return response
 
     app.include_router(health.router, prefix=API_PREFIX)
-
-    logger.info(
-        "AgentShield started",
-        extra={"env": settings.environment, "mode": settings.enforcement_mode},
-    )
     return app
 
 

@@ -10,7 +10,9 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
 
 from app.core.config import Settings
 from app.main import create_app
@@ -26,6 +28,19 @@ def settings(tmp_path: Path) -> Settings:
 
 
 @pytest.fixture
-def client(settings: Settings) -> Iterator[TestClient]:
-    with TestClient(create_app(settings)) as c:
+def app(settings: Settings) -> FastAPI:
+    return create_app(settings)
+
+
+@pytest.fixture
+def client(app: FastAPI) -> Iterator[TestClient]:
+    # Entering the context runs the lifespan hook (creates tables, seeds data).
+    with TestClient(app) as c:
         yield c
+
+
+@pytest.fixture
+def db(client: TestClient, app: FastAPI) -> Iterator[Session]:
+    """A session on the same database the test client's app uses."""
+    with app.state.session_factory() as session:
+        yield session

@@ -1,5 +1,6 @@
 """Hash-chained audit log (step 8): writing, verification and tamper detection."""
 
+import hashlib
 import json
 
 from sqlalchemy import delete, select, update
@@ -143,3 +144,55 @@ def test_policy_update_is_audited(client, db):
     assert entry.agent_id == "devops-agent"
     assert json.loads(entry.arguments) == {"actor": "sre-lead", "version": 2}
     assert client.get("/v1/audit/verify").json()["valid"]
+
+
+# ---- Optional HMAC key (code review S1) ----------------------------------------
+
+
+def _forge_whole_chain(db, key=None):
+    """What an attacker with DB write access does: edit a row, rehash everything."""
+    from app.gateway.audit import _entry_fields, compute_hash
+
+    rows = list(db.scalars(select(AuditEntry).order_by(AuditEntry.id)))
+    rows[1].decision = "blocked"
+    for i, row in enumerate(rows):  # unique placeholders first (hash is UNIQUE)
+        row.hash = f"{i:064d}"
+    db.flush()
+    prev = GENESIS_HASH
+    for row in rows:
+        row.prev_hash = prev
+        row.hash = compute_hash(_entry_fields(row), key)
+        prev = row.hash
+    db.commit()
+
+
+def test_without_key_a_recomputed_chain_still_verifies(db):
+    # Documents the limitation the HMAC key exists for.
+    _write(db, 3)
+    _forge_whole_chain(db)
+    assert verify_chain(db).valid
+
+
+def test_with_key_a_recomputed_chain_fails(settings):
+    from fastapi.testclient import TestClient
+
+    from app.main import create_app
+
+    settings.audit_hmac_key = "k3y-kept-outside-the-db"
+    app = create_app(settings)
+    with TestClient(app) as c, app.state.session_factory() as db:
+        entries = _write(db, 3)
+        plain = hashlib.sha256(b"x").hexdigest()
+        assert entries[0].hash != plain
+        assert c.get("/v1/audit/verify").json()["valid"] is True
+        _forge_whole_chain(db, key=None)  # attacker does not know the key
+        result = c.get("/v1/audit/verify").json()
+        assert result["valid"] is False and result["first_bad_id"] == entries[0].id
+
+
+def test_hmac_and_plain_hashes_differ():
+    from app.gateway.audit import compute_hash
+
+    fields = {"id": 1, "tool": "t", "prev_hash": GENESIS_HASH}
+    assert compute_hash(fields) != compute_hash(fields, "k")
+    assert compute_hash(fields, "k") == compute_hash(fields, "k")

@@ -59,13 +59,19 @@ def create_db_engine(url: str) -> Engine:
     return engine
 
 
-def create_session_factory(engine: Engine) -> sessionmaker[Session]:
+def create_session_factory(
+    engine: Engine, *, audit_hmac_key: str | None = None
+) -> sessionmaker[Session]:
     """Return a session factory bound to ``engine``.
 
     ``expire_on_commit=False`` keeps ORM objects readable after commit, which
     the API layer relies on when it serialises a row it just wrote.
+    ``audit_hmac_key`` travels in ``Session.info`` so every audit write and
+    verification of this app uses it (see ``app.gateway.audit``).
     """
-    return sessionmaker(bind=engine, expire_on_commit=False)
+    return sessionmaker(
+        bind=engine, expire_on_commit=False, info={"audit_hmac_key": audit_hmac_key}
+    )
 
 
 def init_db(engine: Engine) -> None:

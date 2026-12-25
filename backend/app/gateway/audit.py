@@ -1,31 +1,48 @@
-"""Pipeline step 8: the tamper-evident audit log (SHA-256 hash chain).
+"""Pipeline step 8: the tamper-evident audit log (hash chain).
 
 Every decision (allowed, blocked, flagged, pending, approvals, admin actions)
 becomes one ``AuditEntry``. Each entry stores::
 
-    hash = sha256( canonical_json({id, timestamp, ..., owasp, prev_hash}) )
+    hash = H( canonical_json({id, timestamp, ..., result, prev_hash}) )
 
 where ``prev_hash`` is the hash of the entry before it (64 zeros for the very
-first entry, the "genesis"). Changing, deleting or reordering any row breaks
-the chain from that point on, and :func:`verify_chain` reports the first bad
-row. That turns the log into evidence: "the agent was blocked at 10:42" can be
-proven, not just claimed.
+first entry, the "genesis") and ``H`` is:
+
+* ``HMAC-SHA256(AGENTSHIELD_AUDIT_HMAC_KEY, ...)`` when the key is set, or
+* plain ``SHA-256`` when it is not.
+
+Changing, deleting or reordering any row breaks the chain from that point on,
+and :func:`verify_chain` reports the first bad row.
+
+What this does and does not prove (be precise about it):
+
+* It always detects *accidental* corruption and *partial* tampering, e.g.
+  someone editing one row with a SQL client.
+* With plain SHA-256, someone with database **write** access can rewrite a
+  row and then recompute every later hash: the recomputed chain verifies.
+  The HMAC key closes that gap, as long as the key is kept outside the
+  database (environment / secret manager): without it nobody can produce
+  valid hashes.
+* Either way, deleting the newest rows (truncating the tail) leaves a
+  shorter chain that still verifies. Detecting that needs the ``head_hash``
+  (returned by ``GET /v1/audit/verify``) to be anchored externally, e.g.
+  periodically written to object storage with retention lock or to a
+  transparency log. That anchoring is a planned upgrade.
 
 Writes are serialised. Two concurrent writers must never read the same head
 and both link to it (that would fork the chain), so appends take a process
 lock and, on Postgres, a transaction-scoped advisory lock that also covers
 multiple gateway processes.
 
-Known limitation: a chain proves integrity *relative to its head*. Someone
-with database access who deletes the newest rows (truncates the tail) leaves
-a shorter but still valid chain. Detecting that needs an external anchor of
-``head_hash`` (e.g. periodically written to object storage with retention
-lock, or to a transparency log); that is a planned upgrade.
+The HMAC key reaches this module through the SQLAlchemy session
+(``db.info["audit_hmac_key"]``, set by the app's session factory), so every
+writer and the verifier automatically use the same key.
 """
 
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import threading
 from dataclasses import dataclass
@@ -78,10 +95,17 @@ def canonical_json(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
 
 
-def compute_hash(fields: dict[str, Any]) -> str:
-    """SHA-256 over the canonical JSON of the hashed fields."""
-    payload = {name: fields.get(name) for name in HASHED_FIELDS}
-    return hashlib.sha256(canonical_json(payload).encode("utf-8")).hexdigest()
+def compute_hash(fields: dict[str, Any], key: str | None = None) -> str:
+    """HMAC-SHA256 (with ``key``) or SHA-256 over the canonical JSON of the fields."""
+    payload = canonical_json({name: fields.get(name) for name in HASHED_FIELDS}).encode("utf-8")
+    if key:
+        return hmac.new(key.encode("utf-8"), payload, hashlib.sha256).hexdigest()
+    return hashlib.sha256(payload).hexdigest()
+
+
+def hmac_key(db: Session) -> str | None:
+    """The audit HMAC key configured for this session's app, if any."""
+    return db.info.get("audit_hmac_key") or None
 
 
 def _entry_fields(entry: AuditEntry) -> dict[str, Any]:
@@ -153,7 +177,7 @@ def append_entry(
             result=truncate_result(result),
             prev_hash=head.hash if head else GENESIS_HASH,
         )
-        entry.hash = compute_hash(_entry_fields(entry))
+        entry.hash = compute_hash(_entry_fields(entry), hmac_key(db))
         db.add(entry)
         db.commit()
     logger.debug("audit entry written", extra={"entry_id": entry_id, "decision": decision})
@@ -202,12 +226,13 @@ def verify_chain(db: Session) -> VerifyResult:
     """Walk the whole chain and report the first entry that does not check out."""
     expected_prev = GENESIS_HASH
     total = db.scalar(select(func.count(AuditEntry.id))) or 0
+    key = hmac_key(db)
     rows = db.scalars(select(AuditEntry).order_by(AuditEntry.id).execution_options(yield_per=500))
     for entry in rows:
         if entry.prev_hash != expected_prev:
             reason = "prev_hash does not match the previous entry (row deleted or reordered)"
             return _bad(total, entry, reason)
-        if compute_hash(_entry_fields(entry)) != entry.hash:
+        if compute_hash(_entry_fields(entry), key) != entry.hash:
             return _bad(total, entry, "hash mismatch (row contents were modified)")
         expected_prev = entry.hash
     return VerifyResult(

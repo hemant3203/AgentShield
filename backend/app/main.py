@@ -52,6 +52,11 @@ API_PREFIX = "/v1"
 def _startup(app: FastAPI) -> None:
     """Create tables, seed demo data (if enabled) and pin tool descriptions."""
     settings: Settings = app.state.settings
+    if settings.environment == "prod" and not settings.audit_hmac_key:
+        logger.warning(
+            "AGENTSHIELD_AUDIT_HMAC_KEY is not set: the audit chain uses plain SHA-256, "
+            "which someone with database write access can recompute"
+        )
     init_db(app.state.engine)
     with app.state.session_factory() as db:
         if settings.seed_demo_data:
@@ -94,7 +99,9 @@ def create_app(settings: Settings | None = None, *, configure_logs: bool = True)
     app.state.settings = settings
     # Creating an engine does not open a connection yet; that happens lazily.
     app.state.engine = create_db_engine(settings.database_url)
-    app.state.session_factory = create_session_factory(app.state.engine)
+    app.state.session_factory = create_session_factory(
+        app.state.engine, audit_hmac_key=settings.audit_hmac_key or None
+    )
     # Mock services and the tool registry are per app instance, so tests and
     # red-team runs never share outboxes, refunds or tampered descriptions.
     app.state.world = build_world()

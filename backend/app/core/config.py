@@ -88,6 +88,12 @@ class Settings(BaseSettings):
     # (needs `pip install transformers torch`, not in requirements.txt).
     injection_model: str | None = None
 
+    # Secret key for the audit hash chain (HMAC-SHA256). Without it the chain
+    # uses plain SHA-256, which anyone with DB write access can recompute.
+    # Keep it outside the database (env / secret manager); changing it makes
+    # older entries fail verification.
+    audit_hmac_key: str | None = None
+
     # ---- Notifications ------------------------------------------------------
     # Optional Slack incoming-webhook URL for owner alerts. Unset = log only.
     slack_webhook_url: str | None = None

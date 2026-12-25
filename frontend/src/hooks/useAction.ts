@@ -1,0 +1,50 @@
+/**
+ * useAction: wrap a mutation (approve, freeze, save policy...) with
+ * pending / error state so buttons can disable themselves and show errors.
+ *
+ *   const save = useAction((yaml: string) => updatePolicy(agentId, yaml));
+ *   <Button disabled={save.pending} onClick={() => save.run(text)}>Save</Button>
+ *   {save.error && <ErrorState error={save.error} />}
+ *
+ * `run` resolves to the result, or `undefined` if the action failed, so the
+ * caller does not need its own try/catch.
+ */
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ApiError, toApiError } from '../api/client';
+
+export interface UseActionResult<Args extends unknown[], R> {
+  run: (...args: Args) => Promise<R | undefined>;
+  pending: boolean;
+  error: ApiError | null;
+  /** Clear a previous error, e.g. when the user edits the form again. */
+  reset: () => void;
+}
+
+export function useAction<Args extends unknown[], R>(
+  action: (...args: Args) => Promise<R>,
+): UseActionResult<Args, R> {
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<ApiError | null>(null);
+  // Keep the latest action without changing `run`'s identity every render.
+  const actionRef = useRef(action);
+  useEffect(() => {
+    actionRef.current = action;
+  }, [action]);
+
+  const run = useCallback(async (...args: Args): Promise<R | undefined> => {
+    setPending(true);
+    setError(null);
+    try {
+      return await actionRef.current(...args);
+    } catch (err) {
+      setError(toApiError(err));
+      return undefined;
+    } finally {
+      setPending(false);
+    }
+  }, []);
+
+  const reset = useCallback(() => setError(null), []);
+
+  return { run, pending, error, reset };
+}

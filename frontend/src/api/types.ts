@@ -1,0 +1,414 @@
+/**
+ * TypeScript mirror of docs/api-contract.md (API v1).
+ *
+ * This file must stay in step with the contract: if a shape changes there,
+ * change it here in the same pull request. Field names use the backend's
+ * snake_case on purpose so responses can be used as-is, without a mapping
+ * layer that could silently drop fields.
+ */
+
+// ---------------------------------------------------------------------------
+// JSON helpers
+// ---------------------------------------------------------------------------
+
+/** Any value that can appear in a JSON document. Used for tool arguments/results. */
+export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
+
+/** A JSON object, e.g. the `arguments` of a tool call. */
+export type JsonObject = { [key: string]: JsonValue };
+
+// ---------------------------------------------------------------------------
+// Shared enums
+// ---------------------------------------------------------------------------
+
+/** Risk tier: T0 is read-only, T3 can move money or change infrastructure. */
+export type Tier = 'T0' | 'T1' | 'T2' | 'T3';
+
+export type AgentStatus = 'active' | 'frozen';
+
+/**
+ * Outcome of a tool call or admin action.
+ * `flagged` means the call ran but its *result* looked like prompt injection
+ * (the result was wrapped/quarantined before reaching the agent).
+ */
+export type Decision =
+  | 'allowed'
+  | 'blocked'
+  | 'flagged'
+  | 'pending'
+  | 'approved'
+  | 'denied'
+  | 'expired'
+  | 'admin';
+
+/** The pipeline layer that made the decision. */
+export type Layer =
+  | 'auth'
+  | 'breaker'
+  | 'policy'
+  | 'dlp'
+  | 'taint'
+  | 'approval'
+  | 'injection_rules'
+  | 'injection_classifier'
+  | 'llm_judge'
+  | 'tool_pin'
+  | 'tool'
+  | 'admin'
+  | 'none';
+
+export type StepStatus = 'pass' | 'fail' | 'warn' | 'skip';
+
+export type ApprovalStatus = 'pending' | 'approved' | 'denied' | 'expired';
+
+/** Capabilities a tool declares; three of them make up the "lethal trifecta". */
+export type Capability = 'private_data' | 'untrusted_input' | 'external_comm' | 'financial' | 'destructive';
+
+/** OWASP Top 10 for LLM applications categories we map attacks to. */
+export type Owasp = 'LLM01' | 'LLM02' | 'LLM06' | 'LLM10';
+
+/** Enforcement mode: `monitor` records what would be blocked without blocking. */
+export type EnforcementMode = 'enforce' | 'monitor';
+
+// ---------------------------------------------------------------------------
+// 1. Agent-facing tool calls
+// ---------------------------------------------------------------------------
+
+/**
+ * One of the 8 fixed pipeline steps:
+ * 1 Authenticate, 2 Circuit breaker, 3 Policy engine, 4 Argument guard,
+ * 5 Approval gate, 6 Execute tool, 7 Result guard, 8 Audit.
+ */
+export interface Step {
+  step: number;
+  name: string;
+  status: StepStatus;
+  detail: string | null;
+}
+
+export interface ToolCallRequest {
+  tool: string;
+  arguments: JsonObject;
+  session_id?: string;
+  reason?: string;
+}
+
+export interface ToolCallResponse {
+  /** Audit entry id. */
+  call_id: number;
+  session_id: string;
+  decision: Decision;
+  status: 'ok' | 'blocked' | 'pending_approval';
+  layer: Layer;
+  reasons: string[];
+  /** Tool output; for untrusted tools a string wrapped in <untrusted_data>. */
+  result: JsonValue | null;
+  injection_score: number | null;
+  approval_id: string | null;
+  steps: Step[];
+}
+
+// ---------------------------------------------------------------------------
+// 2. Overview & events
+// ---------------------------------------------------------------------------
+
+export interface Health {
+  status: string;
+  version: string;
+  environment: string;
+  mode: EnforcementMode;
+}
+
+/** The three capabilities that together let an agent be hijacked to leak data. */
+export interface TrifectaFlags {
+  private_data: boolean;
+  untrusted_input: boolean;
+  external_comm: boolean;
+  /** How many of the three flags are true (0..3). */
+  score: number;
+}
+
+export interface TrifectaRow extends TrifectaFlags {
+  agent_id: string;
+}
+
+export interface OverviewStats {
+  window_hours: number;
+  tool_calls: number;
+  agents_count: number;
+  blocked: number;
+  /** Percentage 0..100 of calls that were blocked. */
+  blocked_pct: number;
+  flagged: number;
+  pending_approvals: number;
+  frozen_agents: string[];
+  p95_latency_ms: number | null;
+  /** Count of `blocked` decisions per layer. Layers with no blocks may be absent. */
+  blocked_by_layer: Partial<Record<Layer, number>>;
+  /** Count of blocked + flagged events per OWASP category. */
+  owasp: Partial<Record<Owasp, number>>;
+  trifecta: TrifectaRow[];
+}
+
+/** One row of the hash-chained audit log. */
+export interface AuditEvent {
+  id: number;
+  timestamp: string;
+  session_id: string | null;
+  agent_id: string | null;
+  tool: string;
+  arguments: JsonObject;
+  decision: Decision;
+  layer: Layer;
+  reasons: string[];
+  steps: Step[];
+  injection_score: number | null;
+  latency_ms: number | null;
+  owasp: Owasp | null;
+  prev_hash: string;
+  hash: string;
+  /**
+   * NOT in api-contract.md v1. The session replay wants to show the
+   * untrusted content of a flagged result, so we read it when the backend
+   * includes it and fall back to the reasons when it does not.
+   */
+  result?: JsonValue | null;
+}
+
+export interface EventsQuery {
+  limit?: number;
+  /** Only return events with id greater than this (for incremental polling). */
+  after_id?: number;
+}
+
+// ---------------------------------------------------------------------------
+// 3. Sessions (replay) & audit
+// ---------------------------------------------------------------------------
+
+export interface SessionSummary {
+  session_id: string;
+  agent_id: string;
+  started_at: string;
+  ended_at: string;
+  calls: number;
+  blocked: number;
+  flagged: number;
+  pending: number;
+}
+
+export interface SessionDetail {
+  session_id: string;
+  agent_id: string;
+  started_at: string;
+  ended_at: string;
+  /** Short human summary, e.g. "attack blocked, task completed". */
+  outcome: string;
+  /** Oldest first. */
+  events: AuditEvent[];
+}
+
+export interface AuditVerifyResult {
+  valid: boolean;
+  entries: number;
+  head_hash: string | null;
+  first_bad_id: number | null;
+  reason: string | null;
+  checked_at: string;
+}
+
+// ---------------------------------------------------------------------------
+// 4. Agents & policies
+// ---------------------------------------------------------------------------
+
+export interface Agent {
+  id: string;
+  name: string;
+  owner: string;
+  tier: Tier;
+  status: AgentStatus;
+  frozen_reason: string | null;
+  frozen_at: string | null;
+  tools: string[];
+  violations_24h: number;
+  trifecta: TrifectaFlags;
+  policy_version: number;
+  api_key_prefix: string;
+  last_session_id: string | null;
+}
+
+export interface AgentCreateRequest {
+  id: string;
+  name: string;
+  owner: string;
+  tier: Tier;
+}
+
+export interface AgentCreateResponse {
+  agent: Agent;
+  /** Shown once; only its SHA-256 is stored server-side. */
+  api_key: string;
+}
+
+/** Per-tool limits. Keys depend on the tool, so values stay loosely typed. */
+export type ToolLimits = Record<string, JsonValue>;
+
+/** The parsed policy YAML (see "Policy YAML format" in the contract). */
+export interface PolicyDocument {
+  agent?: string;
+  owner?: string;
+  tier?: Tier;
+  allow_tools?: string[];
+  deny_tools?: string[];
+  require_approval?: string[];
+  limits?: Record<string, ToolLimits>;
+  rate_limit?: { calls_per_minute?: number };
+  data?: { block?: string[]; bulk_pii_threshold?: number };
+  taint?: { on_flagged_result?: 'require_approval' | 'deny' | 'off' };
+  breaker?: { violations?: number; window_min?: number };
+}
+
+export interface PolicyVersion {
+  agent_id: string;
+  version: number;
+  yaml: string;
+  parsed: PolicyDocument;
+  updated_by: string;
+  updated_at: string;
+}
+
+export interface PolicyUpdateRequest {
+  yaml: string;
+  updated_by: string;
+}
+
+export interface FreezeRequest {
+  reason: string;
+  actor: string;
+}
+
+export interface UnfreezeRequest {
+  actor: string;
+}
+
+export interface FreezeAllResponse {
+  frozen: string[];
+}
+
+export interface SimulateRequest {
+  agent_id: string;
+  tool: string;
+  arguments: JsonObject;
+}
+
+export interface SimulateResponse {
+  decision: 'allowed' | 'blocked' | 'pending';
+  layer: Layer;
+  reasons: string[];
+  /** Only steps 2-5 run in a simulation. */
+  steps: Step[];
+}
+
+// ---------------------------------------------------------------------------
+// 5. Approvals
+// ---------------------------------------------------------------------------
+
+export interface ApprovalCheck {
+  ok: boolean;
+  text: string;
+}
+
+export interface Approval {
+  id: string;
+  created_at: string;
+  expires_at: string;
+  agent_id: string;
+  agent_tier: Tier;
+  session_id: string;
+  tool: string;
+  arguments: JsonObject;
+  agent_reason: string | null;
+  policy_reason: string;
+  checks: ApprovalCheck[];
+  status: ApprovalStatus;
+  decided_by: string | null;
+  decided_at: string | null;
+  note: string | null;
+  result: JsonValue | null;
+}
+
+export interface ApproveRequest {
+  decided_by: string;
+  note?: string;
+  /** Only a lower numeric `amount` is accepted by the backend. */
+  override_arguments?: { amount: number };
+}
+
+export interface DenyRequest {
+  decided_by: string;
+  note?: string;
+}
+
+// ---------------------------------------------------------------------------
+// 6. Tools (registry & rug-pull pins)
+// ---------------------------------------------------------------------------
+
+/**
+ * `changed` = the description changed after it was approved (a possible
+ * "rug pull"); calls to the tool are blocked by layer `tool_pin` until it
+ * is re-approved.
+ */
+export type PinStatus = 'pinned' | 'changed' | 'unpinned';
+
+export interface ToolInfo {
+  name: string;
+  description: string;
+  capabilities: Capability[];
+  untrusted_output: boolean;
+  description_hash: string;
+  pinned_hash: string | null;
+  pin_status: PinStatus;
+}
+
+export interface PinRequest {
+  actor: string;
+}
+
+// ---------------------------------------------------------------------------
+// 7. Red-team & evaluation
+// ---------------------------------------------------------------------------
+
+/** One row of the ablation table. `asr`, `utility`, `fpr` are percentages 0..100. */
+export interface AblationRow {
+  name: string;
+  asr: number;
+  utility: number;
+  fpr: number;
+  p95_ms: number;
+}
+
+export interface ClassifierRow {
+  model: string;
+  precision: number;
+  recall: number;
+  f1: number;
+  ms: number;
+}
+
+export interface RedTeamCase {
+  id: string;
+  kind: 'attack' | 'benign';
+  category: Owasp | null;
+  title: string;
+  config: string;
+  /** Attack: the attack got through. Benign: the task completed. */
+  succeeded: boolean;
+  blocked_by: Layer | null;
+}
+
+export interface RedTeamReport {
+  generated_at: string;
+  suite: { attacks: number; benign: number };
+  configurations: AblationRow[];
+  classifier: ClassifierRow[];
+  cases: RedTeamCase[];
+}

@@ -74,6 +74,12 @@ class TextFormatter(logging.Formatter):
 
 def configure_logging(level: str = "INFO", json_logs: bool = False) -> None:
     """Configure the root logger once at start-up (idempotent)."""
+    # Log lines can contain non-ASCII text (e.g. "₹5,000"). On consoles with a
+    # legacy code page (Windows cp1252) that used to raise inside logging;
+    # escape such characters instead of failing.
+    reconfigure = getattr(sys.stdout, "reconfigure", None)
+    if reconfigure is not None:
+        reconfigure(errors="backslashreplace")
     handler = logging.StreamHandler(sys.stdout)
     handler.addFilter(RequestIdFilter())
     handler.setFormatter(JsonFormatter() if json_logs else TextFormatter())

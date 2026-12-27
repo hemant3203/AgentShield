@@ -149,8 +149,17 @@ class Gateway:
         *,
         dry_run: bool,
         session_id: str | None = None,
+        check_taint: bool | None = None,
     ) -> PreCheck:
-        """Steps 2-5 (shared by real calls and the simulator)."""
+        """Steps 2-5 (shared by real calls and the simulator).
+
+        ``check_taint`` defaults to ``not dry_run``: the policy simulator has
+        no call history, so it skips taint. The playground's "what would all
+        layers have done?" check is a dry run *with* a session history, so it
+        asks for taint explicitly (taint only reads the audit log).
+        """
+        if check_taint is None:
+            check_taint = not dry_run
         pre = PreCheck(steps=[], verdict=Verdict(), arguments=dict(arguments))
         if self._breaker_step(db, agent, policy, pre):
             # Frozen: nothing else is evaluated, but the replay still shows
@@ -164,7 +173,7 @@ class Gateway:
         self._policy_step(db, agent, policy, tool, arguments, pre, dry_run=dry_run)
         self._dlp_step(policy, tool, arguments, pre)
         taint_detail = ""
-        if not dry_run:  # the simulator has no call history to taint it
+        if check_taint:
             taint_detail = self._taint_check(db, agent, policy, tool, pre, session_id)
         self._approval_step(pre, taint_detail)
         return pre
@@ -321,12 +330,44 @@ class Gateway:
         )
         return SimulateResponse(decision=decision, layer=layer, reasons=v.reasons, steps=pre.steps)  # type: ignore[arg-type]
 
-    def call_tool(self, db: Session, agent: Agent, request: ToolCallRequest) -> ToolCallResponse:
-        """Run one tool call through the full pipeline and audit it."""
+    def precheck(
+        self, db: Session, agent: Agent, tool: str, arguments: dict[str, Any], *, session_id: str
+    ) -> PreCheck:
+        """Dry run of steps 2-5 *with* taint for ``session_id``; nothing runs or is recorded.
+
+        Unlike :meth:`simulate` it looks at the session's history (taint),
+        which the playground needs to tell what all layers would have done
+        to a call made with some of them switched off.
+        """
+        return self._pre_execution(
+            db,
+            agent,
+            self.active_policy(db, agent.id),
+            tool,
+            arguments,
+            dry_run=True,
+            session_id=session_id,
+            check_taint=True,
+        )
+
+    def call_tool(
+        self,
+        db: Session,
+        agent: Agent,
+        request: ToolCallRequest,
+        *,
+        auth_detail: str | None = None,
+    ) -> ToolCallResponse:
+        """Run one tool call through the full pipeline and audit it.
+
+        ``auth_detail`` replaces the step-1 detail when the caller did not
+        authenticate with an API key (the dev-only playground acting on an
+        agent's behalf), so the audit log says so instead of implying a key.
+        """
         started = time.perf_counter()
         session_id = request.session_id or new_session_id()
         tool = request.tool
-        steps = [make_step(1, "pass", f"{agent.id}, tier {agent.tier}")]
+        steps = [make_step(1, "pass", auth_detail or f"{agent.id}, tier {agent.tier}")]
         policy = self.active_policy(db, agent.id)
 
         pre = self._pre_execution(

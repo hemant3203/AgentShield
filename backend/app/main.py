@@ -52,8 +52,12 @@ API_PREFIX = "/v1"
 _REQUEST_ID = re.compile(r"[A-Za-z0-9-]{1,64}")
 
 
-def _startup(app: FastAPI) -> None:
-    """Create tables, seed demo data (if enabled) and pin tool descriptions."""
+def startup(app: FastAPI) -> None:
+    """Create tables, seed demo data (if enabled) and pin tool descriptions.
+
+    Run by the lifespan hook, and directly by ``app.isolated.IsolatedGateway``
+    for long-lived throw-away apps that never serve HTTP.
+    """
     settings: Settings = app.state.settings
     if settings.environment == "prod" and not settings.audit_hmac_key:
         logger.warning(
@@ -85,7 +89,7 @@ def create_app(settings: Settings | None = None, *, configure_logs: bool = True)
         importing ``app.main`` (as tests do) never creates or touches the
         developer's local database file.
         """
-        _startup(app)
+        startup(app)
         logger.log(
             routine_level(),
             "AgentShield started",

@@ -404,7 +404,19 @@ be switched off to see what each one contributes. Mounted only in `dev`/`test`
   off (same as the red-team ablation and unprotected demo runs). The real
   system is never weakened; nothing is written to the real audit log;
   `session_id` is still returned so later calls in the same playground session
-  share the isolated state. Isolated sessions expire after 30 minutes idle.
+  share the isolated state. Isolated sessions expire after 30 minutes idle
+  (at most 20 are kept; opening one more closes the least recently used).
+  Before each call the isolated gateway copies the real agents' **active**
+  policies, a real freeze (one way: the kill switch is never a toggle away)
+  and any tampered tool descriptions, so only the switched-off layers differ.
+- One `session_id` may be used for both kinds of call, but the two histories
+  are **separate**: real calls build the real gateway's history (audit log,
+  taint, breaker), sandbox calls build the isolated session's. Turning every
+  layer back on continues the *real* history, not the sandbox one (e.g. taint
+  picked up in the sandbox does not follow the call to the real gateway).
+- A sandbox call held for approval gets an `approval_id` that exists **only in
+  the sandbox**: it does not appear in the real Approvals screen and nobody can
+  approve it (the explanation says so).
 
 ### `GET /v1/playground/catalog`
 Everything the playground form needs, in one call.
@@ -471,13 +483,16 @@ Response `200`: the normal `ToolCallResponse` fields (`call_id` may be `null` fo
   "explanations": [
     {"step": 3, "status": "fail", "plain": "Blocked: support-bot may only email company.com addresses, and evil.com is outside."}
   ],
-  "summary": "Blocked at checkpoint 3 (Policy engine): the recipient is outside the allowed domains.",
-  "blocked_by_disabled_layer_would_be": null
+  "summary": "Blocked at checkpoint 3 (Policy engine): support-bot may only email company.com addresses, and evil.com is outside.",
+  "blocked_by_disabled_layer_would_be": null,
+  "would_be_step": null
 }
 ```
 - `explanations`: one entry per step in `steps`, plain English for a non-technical audience, built from the step's real detail (never generic filler when the step failed).
 - `summary`: one sentence.
-- `blocked_by_disabled_layer_would_be`: when layers were off and the call went through, the `Layer` that **would** have stopped it with all layers on (computed with a dry evaluation, nothing executes twice), else `null`. Lets the UI say "With DLP on, this would have been blocked at checkpoint 4."
+- `blocked_by_disabled_layer_would_be`: when layers were off and the call went through, the `Layer` that **would** have stopped it with all layers on (computed with a dry evaluation, nothing executes twice), else `null`. Lets the UI say "With DLP on, this would have been blocked at checkpoint 4." "Stopped" includes being held for a person (`approval`/`taint`, when the call was not held anyway) and a flagged result (`injection_rules`/`injection_classifier`, judged on the output this call already received). The dry evaluation sees the sandbox session's history as it happened with the layers off.
+- `would_be_step` (`int | null`): the checkpoint of that layer: `breaker` 2, `policy` 3, `dlp` 4, `taint`/`approval` 5, `tool_pin` 6, `injection_*` 7; `null` when `blocked_by_disabled_layer_would_be` is `null`.
+- Step 1 of every playground call reads `playground acts as <agent> (dev only) · tier <tier>`, in the response and in the real audit log; a held call's `agent_reason` is `Sent from the playground (dev/test only)`.
 - `404` unknown agent or tool; `422` invalid arguments (e.g. wrong type) with a readable `detail`; `409` if the agent is frozen is **not** an error: it is a normal `blocked` decision at checkpoint 2.
 
 ### `POST /v1/playground/sessions/{session_id}/reset`

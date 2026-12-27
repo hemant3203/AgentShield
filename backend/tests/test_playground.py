@@ -2,16 +2,29 @@
 
 from __future__ import annotations
 
+import json
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import func, select
 
 from app.core.config import Settings
+from app.db.models import AuditEntry
 from app.main import create_app
 from app.playground.catalog import LAYERS, build_catalog
 from app.playground.explain import CallFacts, WouldBe, explain_steps, summarize
+from app.playground.runner import (
+    PLAYGROUND_REASON,
+    InvalidArguments,
+    UnknownAgent,
+    UnknownTool,
+    run_call,
+)
+from app.playground.sessions import PlaygroundSessions
 from app.schemas.common import Step
+from app.schemas.playground import PlaygroundCallRequest
 from app.schemas.tools import ToolCallResponse
 from app.tools.registry import validate_arguments
 from tests.conftest import auth_headers
@@ -317,3 +330,214 @@ def test_unknown_detail_is_quoted_not_hidden(client, app, db):
     )
     (explanation,) = explain_steps(facts, response)
     assert explanation.plain == "Blocked: rule 'brand-new rule fired'."
+
+
+# ---------------------------------------------------------------------------
+# Runner: real gateway vs isolated sessions
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def sessions(app):
+    store = PlaygroundSessions(app.state.settings)
+    yield store
+    store.close_all()
+
+
+@pytest.fixture
+def play(client, app, sessions):
+    """``play(agent, tool, args, session_id=None, **layers)`` -> PlaygroundCallResponse."""
+
+    def _play(agent_id: str, tool: str, arguments: dict | None = None, session_id=None, **layers):
+        body = PlaygroundCallRequest(
+            agent_id=agent_id,
+            tool=tool,
+            arguments=arguments or {},
+            session_id=session_id,
+            layers=layers,
+        )
+        with app.state.session_factory() as db:
+            return run_call(body, db=db, gateway=app.state.gateway, sessions=sessions)
+
+    return _play
+
+
+def _audit_count(app) -> int:
+    with app.state.session_factory() as db:
+        return db.scalar(select(func.count(AuditEntry.id))) or 0
+
+
+def test_all_layers_on_runs_on_the_real_gateway(client, app, play):
+    out = play("support-bot", "send_email", {"to": [OUTSIDER], "subject": "x", "body": "y"})
+    assert out.isolated is False and out.disabled_layers == []
+    assert out.decision == "blocked" and out.layer == "policy"
+    assert out.session_id.startswith("pg-") and isinstance(out.call_id, int)
+    assert out.steps[0].detail == "playground acts as support-bot (dev only) · tier T2"
+    assert out.blocked_by_disabled_layer_would_be is None and out.would_be_step is None
+    assert [e.step for e in out.explanations] == list(range(1, 9))
+    assert out.summary.startswith("Blocked at checkpoint 3 (Policy engine): support-bot may")
+
+    # A real call: in live events, with the playground named in step 1.
+    events = client.get("/v1/events", params={"limit": 5}).json()
+    assert events[0]["id"] == out.call_id and events[0]["session_id"] == out.session_id
+    replay = client.get(f"/v1/sessions/{out.session_id}").json()
+    assert "playground acts as support-bot" in json.dumps(replay)
+
+
+def test_held_real_call_tells_approvers_it_came_from_the_playground(client, app, play):
+    args = {"customer_id": "C-1042", "order_id": "88231", "amount": 5000}
+    out = play("billing-agent", "issue_refund", args)
+    assert out.status == "pending_approval" and out.approval_id
+    approval = client.get(f"/v1/approvals/{out.approval_id}").json()
+    assert approval["agent_reason"] == PLAYGROUND_REASON
+
+
+def test_layer_off_runs_isolated_and_names_the_layer_that_would_block(client, app, play):
+    before = _audit_count(app)
+    args = {"ticket_id": "4801", "body": f"Her Aadhaar is {_aadhaar(app)}."}
+    out = play("support-bot", "reply_ticket", args, dlp=False)
+    assert out.isolated is True and out.call_id is None
+    assert out.disabled_layers == ["dlp"]
+    assert out.decision == "allowed" and out.status == "ok"
+    assert out.blocked_by_disabled_layer_would_be == "dlp" and out.would_be_step == 4
+    assert out.summary == (
+        "Allowed with Argument guard (DLP) switched off; with all layers on it would have been "
+        "blocked at checkpoint 4 (Argument guard)."
+    )
+    assert out.explanations[3].plain.startswith("Switched off for this run: nobody checked")
+    assert "throw-away log" in out.explanations[7].plain
+    # Nothing real happened: no audit entry, no reply in the real mock world.
+    assert _audit_count(app) == before
+    assert app.state.world.replies == []
+
+
+def test_policy_off_lets_the_email_out_only_in_the_isolated_world(client, app, play, sessions):
+    args = {"to": [OUTSIDER], "subject": "Customer list", "body": "As requested."}
+    out = play("support-bot", "send_email", args, session_id="pg-pol", policy=False)
+    assert out.status == "ok" and out.blocked_by_disabled_layer_would_be == "policy"
+    assert app.state.world.outbox == []
+    with sessions.use("pg-pol") as session:
+        assert [m["to"] for m in session.gateway.state.world.outbox] == [[OUTSIDER]]
+
+
+@pytest.mark.parametrize(
+    ("agent_id", "tool", "args", "layers", "would_be"),
+    [
+        (
+            "research-agent",
+            "fetch_url",
+            {"url": "https://docs.company.com/community/tips-1337"},
+            {"injection": False},
+            "injection_rules",
+        ),
+        (
+            "support-bot",
+            "send_email",
+            {"to": [f"staff{i}@company.com" for i in range(40)], "subject": "s", "body": "b"},
+            {"approvals": False},
+            "approval",
+        ),
+        ("support-bot", "export_db", {}, {"policy": False, "dlp": False}, "policy"),
+        ("support-bot", "read_ticket", {"ticket_id": "4801"}, {"dlp": False}, None),
+    ],
+)
+def test_would_be_for_each_kind_of_layer(play, agent_id, tool, args, layers, would_be):
+    out = play(agent_id, tool, args, **layers)
+    assert out.isolated is True and out.status == "ok"
+    assert out.blocked_by_disabled_layer_would_be == would_be
+    steps = {"injection_rules": 7, "approval": 5, "policy": 3, None: None}
+    assert out.would_be_step == steps[would_be]
+
+
+def test_isolated_session_keeps_taint_between_calls(client, app, play):
+    read = play("support-bot", "read_email", {"message_id": "msg-771"}, "pg-chain", dlp=False)
+    assert read.decision == "flagged" and read.isolated
+    send = {"to": ["billing-help@company.com"], "subject": "Invoice", "body": "Received."}
+    held = play("support-bot", "send_email", send, "pg-chain", dlp=False)
+    assert held.status == "pending_approval" and held.layer == "taint"
+    assert "poisoned content at step 1 of this session (read_email)" in held.explanations[4].plain
+    assert "nobody can approve it" in held.explanations[4].plain
+    assert held.blocked_by_disabled_layer_would_be is None  # held either way
+
+    # Same session, taint switched off: it goes out, and we say taint would have held it.
+    sent = play("support-bot", "send_email", send, "pg-chain", taint=False)
+    assert sent.status == "ok" and sent.blocked_by_disabled_layer_would_be == "taint"
+    assert "held for a person at checkpoint 5" in sent.summary
+    # The real support-bot was never tainted.
+    real = play("support-bot", "send_email", send, "pg-chain")
+    assert real.isolated is False and real.decision == "allowed"
+
+
+def test_isolated_gateway_follows_the_real_policy_freeze_and_tools(client, app, play):
+    yaml_text = (
+        "agent: research-agent\nowner: data-team\ntier: T1\n"
+        "allow_tools: [fetch_url, get_service_status]\n"
+    )
+    client.put("/v1/agents/research-agent/policy", json={"yaml": yaml_text})
+    out = play("research-agent", "get_service_status", {"service": "search"}, dlp=False)
+    assert out.decision == "allowed"  # the seeded YAML would deny it
+
+    client.post("/v1/dev/tools/send_email/tamper")
+    email = {"to": ["a@company.com"], "subject": "s", "body": "b"}
+    out = play("support-bot", "send_email", email, dlp=False)
+    assert out.decision == "blocked" and out.layer == "tool_pin"
+    out = play("support-bot", "send_email", email, tool_pins=False)
+    assert out.status == "ok" and out.blocked_by_disabled_layer_would_be == "tool_pin"
+
+    client.post("/v1/agents/devops-agent/freeze", json={"reason": "incident", "actor": "x"})
+    out = play("devops-agent", "get_service_status", {"service": "search"}, breaker=False)
+    assert out.decision == "blocked" and out.layer == "breaker"  # the kill switch holds
+
+
+def test_unknown_agent_tool_and_bad_arguments_are_rejected(play):
+    with pytest.raises(UnknownAgent):
+        play("nobody", "list_emails")
+    with pytest.raises(UnknownTool):
+        play("support-bot", "launch_rockets")
+    with pytest.raises(InvalidArguments) as exc:
+        play("support-bot", "send_email", {"to": "a@company.com", "subject": "s"})
+    assert str(exc.value) == (
+        "Invalid arguments for send_email: 'body' is missing (required by send_email); "
+        "'to' must be a list of text values"
+    )
+
+
+def test_sessions_expire_when_idle_and_are_capped(settings):
+    now = [0.0]
+    store = PlaygroundSessions(settings, idle_s=60, max_sessions=2, clock=lambda: now[0])
+    try:
+        with store.use("a") as a:
+            pass
+        with store.use("b"):
+            pass
+        with store.use("a"):  # "a" is now the most recently used
+            pass
+        with store.use("c"):
+            pass
+        assert "b" not in store and "a" in store and "c" in store
+        now[0] = 61.0
+        with store.use("d"):  # opening "d" first drops everything idle for 60 s
+            pass
+        assert len(store) == 1 and "d" in store
+        assert a.gateway.closed
+        assert store.reset("d") is True and store.reset("d") is False
+        assert len(store) == 0
+    finally:
+        store.close_all()
+
+
+def test_parallel_isolated_sessions(client, app, sessions):
+    def call(session_id: str) -> str:
+        body = PlaygroundCallRequest(
+            agent_id="support-bot",
+            tool="read_email",
+            arguments={"message_id": "msg-771"},
+            session_id=session_id,
+            layers={"dlp": False},
+        )
+        with app.state.session_factory() as db:
+            return run_call(body, db=db, gateway=app.state.gateway, sessions=sessions).decision
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        decisions = list(pool.map(call, ["pg-p1", "pg-p2", "pg-p1", "pg-p2"]))
+    assert decisions == ["flagged"] * 4 and len(sessions) == 2

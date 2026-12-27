@@ -8,9 +8,10 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from app.schemas.common import AgentStatus, Capability, StepStatus, Tier
+from app.schemas.common import AgentStatus, Capability, Layer, StepStatus, Tier
+from app.schemas.tools import SESSION_ID_PATTERN, ToolCallResponse
 from app.tools.registry import ParamType
 
 # The gateway layers a presenter may switch off (Settings.enable_<key>).
@@ -74,3 +75,38 @@ class Explanation(BaseModel):
     step: int
     status: StepStatus
     plain: str
+
+
+# ---- POST /v1/playground/call -----------------------------------------------------
+
+
+class PlaygroundCallRequest(BaseModel):
+    agent_id: str = Field(min_length=1, max_length=64)
+    tool: str = Field(min_length=1, max_length=128)
+    # Checked against the tool's parameters by the runner (readable 422).
+    arguments: dict[str, Any] = Field(default_factory=dict)
+    # Reuse to chain calls (taint, breaker, approvals); generated if missing.
+    session_id: str | None = Field(default=None, pattern=SESSION_ID_PATTERN)
+    # Omitted keys are on. Any False -> an isolated throw-away gateway.
+    layers: dict[LayerKey, bool] = Field(default_factory=dict)
+
+
+class PlaygroundCallResponse(ToolCallResponse):
+    """The normal tool-call response plus the playground's explanations."""
+
+    # None for isolated runs: their audit entry lives in a throw-away database.
+    call_id: int | None  # type: ignore[assignment]
+    isolated: bool
+    disabled_layers: list[LayerKey]
+    explanations: list[Explanation]
+    summary: str
+    # With layers off and the call not blocked: the layer that would have
+    # stopped it (blocked, held for a person, or flagged) with all layers on.
+    blocked_by_disabled_layer_would_be: Layer | None = None
+    # The checkpoint (step number) of that layer: breaker 2, policy 3, dlp 4,
+    # taint/approval 5, tool_pin 6, injection_* 7. None when the layer is None.
+    would_be_step: int | None = None
+
+
+class PlaygroundResetResponse(BaseModel):
+    ok: bool

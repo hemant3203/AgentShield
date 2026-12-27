@@ -23,6 +23,17 @@ export default {
         // WCAG 2.5.5 target size; every button in the wireframes is 44px tall.
         touch: '44px',
       },
+      keyframes: {
+        // Live demo: each tool call fades and slides in as it is revealed.
+        'step-in': {
+          from: { opacity: '0', transform: 'translateY(6px)' },
+          to: { opacity: '1', transform: 'translateY(0)' },
+        },
+      },
+      animation: {
+        // Use with `motion-safe:` so reduced-motion users get no animation.
+        'step-in': 'step-in 300ms ease-out',
+      },
     },
   },
   plugins: [],

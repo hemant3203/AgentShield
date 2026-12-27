@@ -11,6 +11,7 @@ import Layout from './components/Layout';
 import AgentsPage from './pages/AgentsPage';
 import ApprovalsPage from './pages/ApprovalsPage';
 import ArchitecturePage from './pages/ArchitecturePage';
+import LiveDemoPage from './pages/LiveDemoPage';
 import NotFoundPage from './pages/NotFoundPage';
 import OverviewPage from './pages/OverviewPage';
 import RedTeamPage from './pages/RedTeamPage';
@@ -30,6 +31,8 @@ export default function App() {
           <Route path="agents" element={<AgentsPage />} />
           <Route path="redteam" element={<RedTeamPage />} />
           <Route path="architecture" element={<ArchitecturePage />} />
+          {/* Dev/test only on the backend; the page explains a 404. */}
+          <Route path="demo" element={<LiveDemoPage />} />
           <Route path="*" element={<NotFoundPage />} />
         </Route>
       </Routes>

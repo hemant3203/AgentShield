@@ -8,12 +8,16 @@
  * for trust, so a banner says it in words whenever a switch is off, and
  * "Turn all back on" restores the real gateway in one click.
  *
+ * A layer the server itself runs without (catalog `enabled: false`) is
+ * shown off and locked, with "Switched off on the server", and named in
+ * the banner: otherwise "All protections on" would be untrue.
+ *
  * The switches are buttons with role="switch" / aria-checked so screen
  * readers announce "on" / "off"; the state is also written as text, so
  * colour is never the only signal.
  */
 import type { PlaygroundLayer, PlaygroundLayerKey } from '../../api/types';
-import { type LayerState, offLayerKeys } from '../../lib/playgroundLayers';
+import { isServerOff, type LayerState, offLayerKeys, serverOffLabels } from '../../lib/playgroundLayers';
 import Button from '../Button';
 
 interface LayerSwitchesProps {
@@ -27,6 +31,15 @@ interface LayerSwitchesProps {
 export default function LayerSwitches({ layers, state, onChange, onAllOn, disabled = false }: LayerSwitchesProps) {
   const sorted = [...layers].sort((a, b) => a.step - b.step);
   const offCount = offLayerKeys(layers, state).length;
+  const serverOff = serverOffLabels(layers);
+  const serverOffNote =
+    serverOff.length > 0 ? (
+      <p>
+        <b>{serverOff.join(', ')}</b> {serverOff.length === 1 ? 'is' : 'are'} switched off on the server, so every
+        call runs without {serverOff.length === 1 ? 'it' : 'them'}, on the real gateway too. Only the server&apos;s
+        settings can turn {serverOff.length === 1 ? 'it' : 'them'} back on.
+      </p>
+    ) : null;
 
   return (
     <div className="flex flex-col gap-3">
@@ -35,11 +48,20 @@ export default function LayerSwitches({ layers, state, onChange, onAllOn, disabl
           <p>
             <b>Some protections are off:</b> this call runs in a safe sandbox copy, the real system is not affected.
           </p>
+          {serverOffNote}
           <div>
             <Button size="sm" disabled={disabled} onClick={onAllOn}>
               Turn all back on
             </Button>
           </div>
+        </div>
+      ) : serverOffNote ? (
+        <div role="status" className="flex flex-col gap-1 rounded-md border-2 border-amber-500 bg-amber-50 px-3 py-2.5 text-[13px] text-amber-950">
+          <p>
+            <b>Not every protection is on.</b> Calls go to the real gateway and appear in the audit log, Session replay
+            and Approvals.
+          </p>
+          {serverOffNote}
         </div>
       ) : (
         <p role="status" className="rounded-md border border-zinc-300 bg-zinc-50 px-3 py-2 text-[13px] text-zinc-700">
@@ -50,8 +72,12 @@ export default function LayerSwitches({ layers, state, onChange, onAllOn, disabl
 
       <ul className="flex flex-col divide-y divide-zinc-200">
         {sorted.map((layer) => {
-          const on = state[layer.key] !== false;
+          // A layer off on the server is shown off and locked: the playground
+          // must never suggest a protection is active when it is not.
+          const locked = isServerOff(layer);
+          const on = !locked && state[layer.key] !== false;
           const labelId = `pg-layer-${layer.key}`;
+          const noteId = `pg-layer-${layer.key}-server`;
           return (
             <li key={layer.key} className="flex items-start gap-3 py-2.5">
               <button
@@ -59,7 +85,8 @@ export default function LayerSwitches({ layers, state, onChange, onAllOn, disabl
                 role="switch"
                 aria-checked={on}
                 aria-labelledby={labelId}
-                disabled={disabled}
+                aria-describedby={locked ? noteId : undefined}
+                disabled={disabled || locked}
                 onClick={() => onChange(layer.key, !on)}
                 className="mt-0.5 flex min-h-touch shrink-0 items-center disabled:cursor-not-allowed disabled:opacity-50"
               >
@@ -82,6 +109,11 @@ export default function LayerSwitches({ layers, state, onChange, onAllOn, disabl
                   </span>
                 </p>
                 <p className="text-[12px] text-zinc-600">{layer.plain}</p>
+                {locked && (
+                  <p id={noteId} className="mt-1 text-[12px] font-semibold text-zinc-700">
+                    Locked: switched off on the server
+                  </p>
+                )}
               </div>
             </li>
           );

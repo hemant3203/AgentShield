@@ -577,6 +577,12 @@ export interface PlaygroundLayer {
   step: number;
   /** One plain-English sentence for a non-technical audience. */
   plain: string;
+  /**
+   * False when the layer is switched off in the server's settings
+   * (`enable_<key>`), so even the real gateway runs without it and the
+   * playground cannot turn it on. Being added to the backend: absent means on.
+   */
+  enabled?: boolean;
 }
 
 /** One of the 8 fixed checkpoints (same numbers and names as `Step`). */

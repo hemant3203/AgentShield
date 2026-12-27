@@ -64,12 +64,14 @@ interface CallBuilderProps {
   sending: boolean;
   /** Some layers are off: the call will run in the sandbox. */
   sandbox: boolean;
+  /** Labels of layers switched off on the server (even the real gateway runs without them). */
+  serverOff?: string[];
   onSend: () => void;
   /** Error from the last send (422 / 404 / network). */
   error: ApiError | null;
 }
 
-export default function CallBuilder({ catalog, draft, sending, sandbox, onSend, error }: CallBuilderProps) {
+export default function CallBuilder({ catalog, draft, sending, sandbox, serverOff = [], onSend, error }: CallBuilderProps) {
   const { state, tool } = draft;
   const agent = catalog.agents.find((a) => a.id === state.agentId);
   const { allowed, notAllowed } = groupToolsForAgent(catalog.tools, agent);
@@ -230,7 +232,9 @@ export default function CallBuilder({ catalog, draft, sending, sandbox, onSend, 
         <span className="text-[12px] text-zinc-600">
           {sandbox
             ? 'Some protections are off, so this runs in a throw-away copy.'
-            : 'All protections on: the call is recorded in the audit log.'}
+            : serverOff.length > 0
+              ? `Real gateway, recorded in the audit log (${serverOff.join(', ')} off on the server).`
+              : 'All protections on: the call is recorded in the audit log.'}
         </span>
       </div>
     </form>

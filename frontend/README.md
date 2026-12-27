@@ -189,7 +189,10 @@ What is on the screen:
    affected." (the backend runs such calls in an isolated gateway and
    never writes them to the real audit log). The switches apply to the
    calls built in the form; real-life cases use them only on request
-   (see 6).
+   (see 6). A layer the server itself runs without (catalog
+   `enabled: false`) is shown off and locked ("Switched off on the
+   server") and named in the banner, so the screen never claims a
+   protection that is not there.
 4. **What happened** (right): the 8 checkpoints as cards on a vertical
    line, revealed one by one (700 ms apart; "Show all";
    `prefers-reduced-motion` shows them at once). Each card: number, name,

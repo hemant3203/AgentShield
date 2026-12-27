@@ -45,7 +45,7 @@ import { usePresenterMode } from '../hooks/usePresenterMode';
 import { usePresetRun } from '../hooks/usePresetRun';
 import { usePrefersReducedMotion, useStaggeredReveal } from '../hooks/useStaggeredReveal';
 import { PIPELINE_STEPS } from '../lib/pipeline';
-import { ALL_LAYERS_ON, type LayerState, offLayerKeys } from '../lib/playgroundLayers';
+import { ALL_LAYERS_ON, type LayerState, offLayerKeys, serverOffLabels } from '../lib/playgroundLayers';
 
 /** Same projector zoom as the Live demo (see LiveDemoPage for why `zoom`). */
 const PRESENTER_ZOOM = 1.25;
@@ -154,7 +154,8 @@ function Workspace({ catalog, onCatalogStale }: WorkspaceProps) {
     await presetRun.run(preset, withSwitches ? layers : undefined);
     void onCatalogStale();
   };
-  const offLabels = catalog.layers.filter((l) => layers[l.key] === false).map((l) => l.label);
+  const offKeys = offLayerKeys(catalog.layers, layers);
+  const offLabels = catalog.layers.filter((l) => offKeys.includes(l.key)).map((l) => l.label);
 
   const onLoadPreset = (preset: PlaygroundPreset) => {
     const first = preset.calls[0];
@@ -187,6 +188,7 @@ function Workspace({ catalog, onCatalogStale }: WorkspaceProps) {
                     draft={draft}
                     sending={session.sending}
                     sandbox={sandbox}
+                    serverOff={serverOffLabels(catalog.layers)}
                     onSend={() => void onSend()}
                     error={session.error}
                   />

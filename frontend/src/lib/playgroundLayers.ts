@@ -22,9 +22,24 @@ export const ALL_LAYERS_ON: LayerState = {
   tool_pins: true,
 };
 
-/** Keys of the layers that are switched off, in catalog order. */
+/**
+ * Keys of the layers the user switched off, in catalog order. Layers that
+ * are off on the server are not included: the user cannot change them, and
+ * sending them as `false` would push every call into the sandbox for no
+ * reason (the real gateway already runs without them).
+ */
 export function offLayerKeys(layers: PlaygroundLayer[], state: LayerState): PlaygroundLayerKey[] {
-  return layers.filter((layer) => state[layer.key] === false).map((layer) => layer.key);
+  return layers.filter((layer) => !isServerOff(layer) && state[layer.key] === false).map((layer) => layer.key);
+}
+
+/** The layer is switched off in the server's settings (catalog `enabled: false`). */
+export function isServerOff(layer: PlaygroundLayer): boolean {
+  return layer.enabled === false;
+}
+
+/** Labels of the layers switched off on the server, in catalog order. */
+export function serverOffLabels(layers: PlaygroundLayer[]): string[] {
+  return layers.filter(isServerOff).map((layer) => layer.label);
 }
 
 /**

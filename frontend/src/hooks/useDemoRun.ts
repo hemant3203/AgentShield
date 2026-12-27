@@ -14,11 +14,12 @@
  * clicked "Run again" or picked another scenario) are dropped, and the
  * in-flight request is aborted, so a slow reply can never overwrite a newer
  * run. A failure on the unprotected side does not stop the protected run:
- * the protected side is the point of the demo.
+ * the protected side is the point of the demo. A 409 does stop it: the
+ * backend is busy (or needs a reset), so the second request would fail too.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, isAbortError, toApiError } from '../api/client';
-import { runDemoScenario } from '../api/demo';
+import { demoConflictMessage, runDemoScenario } from '../api/demo';
 import type { DemoRunResult } from '../api/types';
 import { notifyApprovalsChanged } from '../lib/events';
 import { logger } from '../lib/logger';
@@ -35,6 +36,12 @@ export interface DemoRunState {
   protected: DemoRunResult | null;
   unprotectedError: ApiError | null;
   protectedError: ApiError | null;
+  /**
+   * Set when the backend answered 409 (another run or a reset is in
+   * progress, or the demo agent is missing). The run stops there and the
+   * page shows this text inline instead of a per-column error.
+   */
+  conflict: string | null;
 }
 
 const IDLE: DemoRunState = {
@@ -45,6 +52,7 @@ const IDLE: DemoRunState = {
   protected: null,
   unprotectedError: null,
   protectedError: null,
+  conflict: null,
 };
 
 export interface UseDemoRunResult {
@@ -89,7 +97,14 @@ export function useDemoRun(): UseDemoRunResult {
       setState((prev) => ({ ...prev, unprotected: result, pendingSide: 'protected' }));
     } catch (error) {
       if (!isCurrent() || isAbortError(error)) return;
-      setState((prev) => ({ ...prev, unprotectedError: toApiError(error), pendingSide: 'protected' }));
+      const apiError = toApiError(error);
+      const conflict = demoConflictMessage(apiError);
+      if (conflict) {
+        logger.info(`Live demo: run of "${scenarioId}" refused (409): ${apiError.detail}`);
+        setState((prev) => ({ ...prev, conflict, pendingSide: null }));
+        return;
+      }
+      setState((prev) => ({ ...prev, unprotectedError: apiError, pendingSide: 'protected' }));
     }
 
     // 2. With AgentShield: the real gateway (live events, replay, approvals).
@@ -106,7 +121,14 @@ export function useDemoRun(): UseDemoRunResult {
       notifyApprovalsChanged();
     } catch (error) {
       if (!isCurrent() || isAbortError(error)) return;
-      setState((prev) => ({ ...prev, protectedError: toApiError(error), pendingSide: null }));
+      const apiError = toApiError(error);
+      const conflict = demoConflictMessage(apiError);
+      if (conflict) {
+        logger.info(`Live demo: protected run of "${scenarioId}" refused (409): ${apiError.detail}`);
+        setState((prev) => ({ ...prev, conflict, pendingSide: null }));
+        return;
+      }
+      setState((prev) => ({ ...prev, protectedError: apiError, pendingSide: null }));
     }
   }, []);
 

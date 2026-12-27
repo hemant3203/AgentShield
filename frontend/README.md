@@ -103,7 +103,8 @@ What is on the screen, top to bottom:
    (CSS `zoom`, because the dashboard sizes text in px; remembered in
    `localStorage` as `agentshield.demo.presenterMode`). "Reset demo"
    (after a confirmation) calls `POST /v1/demo/reset`, which wipes the audit
-   log, approvals and policy edits and re-seeds the demo agents.
+   log, approvals and policy edits and re-seeds the demo agents. It is
+   disabled while an attack is running.
 2. **How to present this:** a collapsed four-step script.
 3. **Pick an attack:** one card per scenario from `GET /v1/demo/scenarios`.
 4. **Launch:** runs the scenario with `protected: false` (isolated
@@ -112,14 +113,26 @@ What is on the screen, top to bottom:
    then the right column; "Show all" skips the animation and
    `prefers-reduced-motion` turns it off. Each column ends with the verdict
    and the measured impact, red when the attacker succeeded and green when
-   the attack was stopped. The protected column links to its session replay
-   and, when a call was held, to Approvals.
+   the attack was stopped. Evidence boxes say "Hidden text found" (text a
+   human reader could not see), "Suspicious text found" (a visible line the
+   guard flagged) or "Flagged text" (older backend that sends no
+   `evidence_kind`). The protected column links to its session replay and,
+   when a call was held, to that request in Approvals. Launch is disabled
+   while a reset is running.
 5. **Try your own attack:** scans any text with `POST /v1/demo/scan`
-   (20,000 characters max) and shows the injection score against the flag
-   (0.5) and quarantine (0.97) thresholds, the signals, the hidden text it
-   revealed and the personal data found. Presets in `src/lib/demoSamples.ts`
+   (20,000 characters max) and shows the injection score against the
+   server's flag and quarantine thresholds (sent in the scan response;
+   the defaults 0.5 and 0.97 are used only if an older backend omits them),
+   the signals, the hidden text it revealed and the personal data found. Presets in `src/lib/demoSamples.ts`
    cover hidden CSS, zero-width characters, base64, HTML comments and a
    synthetic Aadhaar number.
+
+If the backend answers **409** to a run or reset (another protected run
+or reset is in progress, e.g. from a second tab, or a demo agent is
+missing), the page shows a calm inline note ("Another demo run is in
+progress, try again in a moment", or the backend's advice to reset)
+instead of an error. Results are announced to screen readers through
+always-mounted live regions.
 
 After a protected run and after a reset, the page fires the same
 approvals-changed event as the Approvals screen, so the sidebar badge

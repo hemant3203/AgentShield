@@ -45,6 +45,8 @@ interface AttackColumnProps {
   pending: boolean;
   /** Waiting for the other column to finish playing first. */
   queued: boolean;
+  /** The backend refused the run (409); the page explains why above the columns. */
+  refused?: boolean;
   error: ApiError | null;
   /** Steps revealed so far. */
   shown: number;
@@ -52,7 +54,16 @@ interface AttackColumnProps {
   revealDone: boolean;
 }
 
-export default function AttackColumn({ side, result, pending, queued, error, shown, revealDone }: AttackColumnProps) {
+export default function AttackColumn({
+  side,
+  result,
+  pending,
+  queued,
+  refused = false,
+  error,
+  shown,
+  revealDone,
+}: AttackColumnProps) {
   const copy = COPY[side];
   const finished = result !== null && revealDone;
   const succeeded = result?.attacker_succeeded ?? false;
@@ -101,7 +112,11 @@ export default function AttackColumn({ side, result, pending, queued, error, sho
           <Spinner label={copy.waiting} showLabel />
         ) : (
           <p className="text-[13px] text-zinc-600">
-            {queued ? 'Waiting for the first run to finish…' : 'Launch the attack to see what happens.'}
+            {refused
+              ? 'Not run: see the note above.'
+              : queued
+                ? 'Waiting for the first run to finish…'
+                : 'Launch the attack to see what happens.'}
           </p>
         )
       ) : (

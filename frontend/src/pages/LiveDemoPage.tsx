@@ -22,7 +22,7 @@
  * src/hooks/useDemoRun.ts.
  */
 import { useState } from 'react';
-import { listDemoScenarios, resetDemo } from '../api/demo';
+import { demoConflictMessage, listDemoScenarios, resetDemo } from '../api/demo';
 import type { DemoScenario } from '../api/types';
 import Button from '../components/Button';
 import Card from '../components/Card';
@@ -38,7 +38,7 @@ import ScanCard from '../components/demo/ScanCard';
 import ScenarioPicker from '../components/demo/ScenarioPicker';
 import { useAction } from '../hooks/useAction';
 import { useApi } from '../hooks/useApi';
-import { useDemoRun } from '../hooks/useDemoRun';
+import { useDemoRun, type UseDemoRunResult } from '../hooks/useDemoRun';
 import { usePresenterMode } from '../hooks/usePresenterMode';
 import { useStaggeredReveal } from '../hooks/useStaggeredReveal';
 import { notifyApprovalsChanged } from '../lib/events';
@@ -58,16 +58,26 @@ export default function LiveDemoPage() {
 
   const [presenter, togglePresenter] = usePresenterMode();
   const [confirmReset, setConfirmReset] = useState(false);
-  // Bumped after a reset: used as a React key so the stage remounts and
-  // forgets the run that the reset just deleted from the backend.
+  // Bumped after a reset: used as a React key so the stage remounts
+  // (selected scenario, reveal animation) after the run is cleared.
   const [resetCount, setResetCount] = useState(0);
   const reset = useAction(resetDemo);
+  // A 409 on reset (a run or another reset is still going) is shown as a
+  // calm inline note in the dialog, not as "Action failed".
+  const resetConflict = demoConflictMessage(reset.error);
+
+  // The run lives here, not in DemoStage, so a run and a reset can block
+  // each other: no reset while a run is in flight and no launch while a
+  // reset is (the backend would answer 409 anyway).
+  const demo = useDemoRun();
 
   const onConfirmReset = async () => {
     const result = await reset.run();
     if (result) {
       logger.info(`Live demo reset: ${result.agents} demo agents re-seeded`);
       setConfirmReset(false);
+      // Forget the run the reset just deleted from the backend.
+      demo.clear();
       setResetCount((n) => n + 1);
       // Approvals were wiped: update the sidebar badge now.
       notifyApprovalsChanged();
@@ -87,6 +97,8 @@ export default function LiveDemoPage() {
               {scenarios.data && (
                 <Button
                   variant="strong"
+                  disabled={demo.running}
+                  title={demo.running ? 'Wait for the attack to finish' : undefined}
                   onClick={() => {
                     reset.reset();
                     setConfirmReset(true);
@@ -124,7 +136,13 @@ export default function LiveDemoPage() {
         ) : scenarios.data && firstScenario ? (
           <>
             <HowToPresent />
-            <DemoStage key={resetCount} scenarios={scenarios.data} firstScenario={firstScenario} />
+            <DemoStage
+              key={resetCount}
+              scenarios={scenarios.data}
+              firstScenario={firstScenario}
+              demo={demo}
+              resetting={reset.pending}
+            />
             <ScanCard />
           </>
         ) : scenarios.data ? (
@@ -140,11 +158,16 @@ export default function LiveDemoPage() {
           <>
             This deletes the <b>whole audit log</b>, every <b>approval</b> and all <b>policy edits</b>, then re-seeds
             the demo agents with their original policies. Use it between audiences. It cannot be undone.
+            {resetConflict && (
+              <span role="status" className="mt-3 block rounded-md border border-dashed border-zinc-500 bg-zinc-50 px-3 py-2 text-[13px]">
+                {resetConflict}
+              </span>
+            )}
           </>
         }
         confirmLabel="Reset demo"
         pending={reset.pending}
-        error={reset.error}
+        error={resetConflict ? null : reset.error}
         onConfirm={() => void onConfirmReset()}
         onCancel={() => setConfirmReset(false)}
       />
@@ -157,12 +180,15 @@ interface DemoStageProps {
   scenarios: DemoScenario[];
   /** Selected by default (passed separately so it is never undefined). */
   firstScenario: DemoScenario;
+  /** The page's run (shared with the reset button). */
+  demo: UseDemoRunResult;
+  /** A reset is in flight: launching now would be refused. */
+  resetting: boolean;
 }
 
-function DemoStage({ scenarios, firstScenario }: DemoStageProps) {
+function DemoStage({ scenarios, firstScenario, demo, resetting }: DemoStageProps) {
   const [selectedId, setSelectedId] = useState<string>(firstScenario.id);
   const selected = scenarios.find((s) => s.id === selectedId) ?? firstScenario;
-  const demo = useDemoRun();
   const { state } = demo;
 
   const left = useStaggeredReveal({
@@ -179,7 +205,8 @@ function DemoStage({ scenarios, firstScenario }: DemoStageProps) {
   });
 
   const hasRun = state.runId > 0 && state.scenarioId === selected.id;
-  const playing = hasRun && (demo.running || !right.done) && state.protectedError === null;
+  const playing =
+    hasRun && (demo.running || !right.done) && state.protectedError === null && state.conflict === null;
   // Both sides answered and the right side finished playing (or failed).
   const settled = hasRun && !demo.running && (right.done || state.protectedError !== null);
 
@@ -198,7 +225,7 @@ function DemoStage({ scenarios, firstScenario }: DemoStageProps) {
   return (
     <>
       <Card title="1. Pick an attack" description="Each scenario is a real attack pattern, scripted so it runs the same way every time.">
-        <ScenarioPicker scenarios={scenarios} selectedId={selected.id} onSelect={onSelect} disabled={demo.running} />
+        <ScenarioPicker scenarios={scenarios} selectedId={selected.id} onSelect={onSelect} disabled={demo.running || resetting} />
       </Card>
 
       <Card
@@ -216,13 +243,26 @@ function DemoStage({ scenarios, firstScenario }: DemoStageProps) {
           <Button
             variant="primary"
             loading={demo.running}
+            disabled={resetting}
             onClick={onLaunch}
             className="min-h-[52px] px-6 text-[17px]"
           >
             {demo.running ? 'Attack running…' : 'Launch attack'}
           </Button>
-          {!hasRun && <span className="text-[13px] text-zinc-600">Runs the unprotected side first, then the protected side.</span>}
+          {resetting ? (
+            <span className="text-[13px] text-zinc-600">Resetting the demo…</span>
+          ) : (
+            !hasRun && (
+              <span className="text-[13px] text-zinc-600">Runs the unprotected side first, then the protected side.</span>
+            )
+          )}
         </div>
+
+        {hasRun && state.conflict && (
+          <p role="status" className="mb-4 rounded-md border border-dashed border-zinc-500 bg-zinc-50 px-3 py-2 text-[13px]">
+            {state.conflict}
+          </p>
+        )}
 
         <div className="grid gap-4 lg:grid-cols-2">
           <AttackColumn
@@ -230,6 +270,7 @@ function DemoStage({ scenarios, firstScenario }: DemoStageProps) {
             result={hasRun ? state.unprotected : null}
             pending={hasRun && state.pendingSide === 'unprotected'}
             queued={false}
+            refused={hasRun && state.conflict !== null}
             error={hasRun ? state.unprotectedError : null}
             shown={left.shown}
             revealDone={left.done}
@@ -239,6 +280,7 @@ function DemoStage({ scenarios, firstScenario }: DemoStageProps) {
             result={hasRun ? state.protected : null}
             pending={hasRun && state.pendingSide === 'protected'}
             queued={hasRun && state.pendingSide === 'unprotected'}
+            refused={hasRun && state.conflict !== null}
             error={hasRun ? state.protectedError : null}
             shown={right.shown}
             revealDone={right.done}
@@ -247,7 +289,9 @@ function DemoStage({ scenarios, firstScenario }: DemoStageProps) {
 
         {settled && (
           <div className="mt-4 flex justify-end">
-            <Button onClick={onLaunch}>Run again</Button>
+            <Button disabled={resetting} onClick={onLaunch}>
+              Run again
+            </Button>
           </div>
         )}
       </Card>

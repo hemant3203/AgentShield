@@ -84,17 +84,53 @@ planned.
 
 ## Dashboard
 
-React 18 + Vite + TypeScript + Tailwind in `frontend/`. Six screens:
-Overview, Session replay, Approvals, Agents & policies, Red-team & evals,
-Architecture. It calls only relative `/api/*` URLs; the Vite dev server
+React 18 + Vite + TypeScript + Tailwind in `frontend/`. Seven screens:
+Live demo (dev/test backends only), Overview, Session replay, Approvals,
+Agents & policies, Red-team & evals, Architecture. It calls only relative `/api/*` URLs; the Vite dev server
 (port 5180) or nginx in Docker (port 8780) proxies them to the gateway.
 Details: [../frontend/README.md](../frontend/README.md).
+
+## Live demo (dev/test only)
+
+A presentation feature, not part of the protection itself. Contract:
+[api-contract.md](api-contract.md) section 8; presenter script:
+[demo-script.md](demo-script.md).
+
+```
+ Dashboard /demo ──POST /v1/demo/scenarios/{id}/run──► app/demo/runner.py
+                                                          │
+                     protected: false                     │   protected: true
+            ┌─────────────────────────────────────────────┴──────────────────────────┐
+            ▼                                                                         ▼
+ app/isolated.py: throw-away app,                               the real Gateway of this app:
+ in-memory SQLite, own mock world,                              fresh session demo-<short>-<hex>,
+ every layer off (the red-team                                  agent unfrozen and tools restored
+ "No protection" row). Damage is                                first (audited, actor "demo");
+ real but discarded; nothing is                                 calls appear in events, replay,
+ audited.                                                       approvals
+            └──────────────► verdict + impact measured from the mock world ◄─────────┘
+```
+
+| Part | What it does | Code |
+|---|---|---|
+| Scenarios | four scripted attacks as data: agent, story, hidden attack text, ordered tool calls, which step is the attacker's goal | `demo/scenarios.py` |
+| Runner | plays a scenario, measures the damage (emails leaving `company.com` and the records they carry, refunds, deletions, exports, a tampered tool that ran), builds the verdict and per-step evidence (redacted argument previews, revealed hidden text, `approval_id` for held calls) | `demo/runner.py` |
+| Isolated gateway | throw-away app shared with the red-team runner | `isolated.py` |
+| Scanner | runs the injection guard and DLP on any text without calling a tool; returns counts, never matched values | `demo/scan.py` |
+| Reset | one transaction: delete approvals, audit entries, policy versions, pins and agents, re-seed, start a new chain with `admin.demo_reset`; in memory: restore tools, reset the mock world and rate limits | `demo/reset.py` |
+| Routes | mounted only when `AGENTSHIELD_ENVIRONMENT` is `dev` or `test`, behind the optional admin token | `api/routes/demo.py`, `main.py` |
+| Launcher | Docker up, health wait, reset, red-team run, open `/demo` | `../../scripts/demo.ps1` |
+
+Design rules: the unprotected run must never touch the real database,
+audit chain, approvals or mock world; protected runs never reset taint (if
+leftover taint changed a call, the verdict says so); the scenarios are
+scripts, like `demo_agent/`, so every run is reproducible.
 
 ## Modules and status
 
 | # | Module | Status | Main code |
 |---|---|---|---|
-| M1 | Mock services + demo attack scenario | **Done** (scripted demo agent; a real LLM agent loop is planned) | `tools/`, `../demo_agent/run_scenario.py` |
+| M1 | Mock services + demo attack scenario | **Done** (scripted demo agent and the live demo with four side-by-side scenarios; a real LLM agent loop is planned) | `tools/`, `demo/`, `../demo_agent/run_scenario.py` |
 | M2 | Gateway core + agent registry | **Done** (prod start-up checks; key rotation / revocation planned, freeze is the cut-off) | `gateway/pipeline.py`, `gateway/auth.py`, `api/routes/agents.py`, `core/config.py` |
 | M3 | YAML policy engine | **Done** (OPA/Rego comparison and token budgets planned) | `gateway/policy.py`, `schemas/policy.py`, `../policies/` |
 | M4 | Injection guard | **Partly done**: rules, hidden-text reveal, spotlighting, quarantine, taint; classifier hook exists but no model is trained or evaluated; LLM judge is an interface only | `gateway/guards/injection.py`, `gateway/spotlight.py`, `gateway/taint.py` |
@@ -102,10 +138,10 @@ Details: [../frontend/README.md](../frontend/README.md).
 | M6 | Human approval gate | **Done** in the dashboard (atomic claim, policy re-check); Slack gets alerts only (Approve/Deny buttons planned); approver names unverified until SSO | `gateway/approvals.py`, `api/routes/approvals.py` |
 | M7 | Circuit breaker + kill switch | **Done** | `gateway/breaker.py` |
 | M8 | Hash-chained audit log + session replay | **Done**: SHA-256 chain, HMAC-SHA256 with `AGENTSHIELD_AUDIT_HMAC_KEY`, DLP redaction (external anchoring of the chain head planned) | `gateway/audit.py`, `api/routes/sessions.py` |
-| M9 | Dashboard | **Done** (6 screens) | `frontend/src/` |
+| M9 | Dashboard | **Done** (7 screens incl. Live demo, presenter mode) | `frontend/src/` |
 | M10 | Red-team suite + ablation runner + CI gate | **Done** for the custom suite (31 attacks, 22 benign, 44 injection samples; reports ASR, Held, utility, FPR, p95); AgentDojo / InjecAgent and a load test planned | `../redteam/`, `.github/workflows/ci.yml` |
 | M11 | MCP proxy mode | **Started**: tool-description pinning done; the proxy itself is planned | `gateway/pins.py` |
-| – | Packaging | Dockerfiles and docker-compose written (not yet built on the dev machine); CI done; cloud deployment planned | `Dockerfile`s, `docker-compose.yml` |
+| – | Packaging | **Done** for local use: Dockerfiles and docker-compose verified with Docker Desktop on Windows (compose, Postgres 16); one-command demo launcher; CI done; cloud deployment planned | `Dockerfile`s, `docker-compose.yml`, `../../scripts/demo.ps1` |
 
 ## Additions beyond the original plan
 

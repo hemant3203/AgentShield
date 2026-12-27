@@ -38,7 +38,8 @@ frontend commands from `frontend/`. Commands are written for PowerShell;
 | 6 Documentation | `8b04332` to `c17a6c2` | README, guides, this log, threat model, two small fixes the writer found |
 | 7 Backend review fixes | `207201f` to `585233c` | security fixes from the backend code review (M1-M6, S1-S8) |
 | 8 Integration | `da9148c` to `d8ec7ac` | reply_ticket gap, .env lookup, compose settings, dashboard follow-ups |
-| 9 Documentation refresh | after `d8ec7ac` | docs updated to match the fixes |
+| 9 Documentation refresh | `732721e` to `098bbec` | docs updated to match the fixes |
+| 10 Live demo | `a3f6ecb` onwards | side-by-side attack demo for presentations, scanner, reset, one-command launcher, presenter script |
 
 ---
 
@@ -264,7 +265,8 @@ frontend commands from `frontend/`. Commands are written for PowerShell;
   uvicorn on 8700, standard-library health check.
 - **Why:** a gateway that brokers tool access should not run as root.
 - **Verify:** `docker build -t agentshield-backend ./backend` (from the repo
-  root). Not built yet on the development machine (no Docker daemon running).
+  root). Not built at the time (no Docker daemon running); since verified
+  with Docker Desktop on Windows (compose, Postgres 16), see Phase 10.
 
 ## Phase 3: Dashboard
 
@@ -357,7 +359,7 @@ frontend commands from `frontend/`. Commands are written for PowerShell;
 - **Why:** run the dashboard next to the backend in Docker with identical app
   code. Host port 8780 avoids local clashes.
 - **Verify:** `docker build -t agentshield-dashboard ./frontend` (not built
-  yet on the development machine).
+  at the time; since verified with Docker Desktop on Windows, see Phase 10).
 
 ## Phase 4: Frontend review fixes
 
@@ -432,7 +434,8 @@ These came out of the code-review pass on the dashboard.
 - **Why:** run the whole system with one command; ports are configurable
   because 5432 and 8080 were already taken on the development machine.
 - **Verify:** `Copy-Item .env.example .env; docker compose up --build`, open
-  http://localhost:8780 (not yet run on the development machine).
+  http://localhost:8780 (not run at the time; since verified with Docker
+  Desktop on Windows, compose and Postgres 16, see Phase 10).
 
 ### `459ebc9` ci: add GitHub Actions for lint, tests, red-team gate and frontend build
 
@@ -702,12 +705,228 @@ dashboard, plus the gaps the writer found.
 
 ## Phase 9: Documentation refresh
 
-Written after `d8ec7ac`; see `git log` for their hashes.
+Written after `d8ec7ac`.
 
-- `docs: refresh README results, configuration and limitations`
-- `docs: update threat model after security review`
-- `docs: extend build log with review fix commits`: this update.
-- `docs: sync architecture and workflow guides with the code`
+- `732721e` docs: refresh README results, configuration and limitations
+- `bfe5991` docs: update threat model after security review
+- `345f3cd` docs: extend build log with review fix commits
+- `58b5e0c` docs: sync architecture and workflow guides with the code
+- `098bbec` fix(frontend): say in the policy simulator that taint is not
+  simulated. Found by the writer: `POST /v1/policy/simulate` has no call
+  history, so the card could show "allowed" for a call the real gateway
+  would hold in a tainted session. Verify: `npm run lint; npm run build`,
+  open the simulator on `/agents`.
+
+## Phase 10: Live demo
+
+Goal: let a manager or a hackathon jury *see* AgentShield work, live, in a
+few minutes. The same scripted attack runs twice, side by side: against an
+isolated gateway with every layer off ("Without AgentShield", real but
+thrown-away damage) and against the real gateway ("With AgentShield", so
+the calls show up in events, replay and approvals). Everything is dev/test
+only, because the reset wipes the audit log.
+
+Order of work: contract first (`a3f6ecb`), then backend preparation
+(`9d4bb87` to `baebe8b`), the demo backend (`5505069` to `0d99b32`), the
+dashboard screen (`ed625a1` to `e8d326b`), the launcher (`292743e`) and the
+docs. The manager then ran `scripts/demo.ps1` end to end on Docker Desktop
+for Windows with Postgres 16: rebuild, reset (4 agents), red-team run, and
+all four scenarios unprotected and protected through the nginx proxy. That
+was also the first verified Docker build of the project.
+
+### `a3f6ecb` docs(api): define live demo endpoints for presentations
+
+- **What:** contract section 8: `GET /v1/demo/scenarios`,
+  `POST /v1/demo/scenarios/{id}/run` (`protected` true/false, verdict,
+  measured impact, per-step evidence), `POST /v1/demo/scan`,
+  `POST /v1/demo/reset`; dev/test only.
+- **Why:** contract first, so the backend and the dashboard could be built
+  in parallel, as in Phase 1.
+- **Verify:** read [api-contract.md](api-contract.md), section 8.
+
+### `9d4bb87` refactor(redteam): share the isolated-gateway builder
+
+- **What:** `app/isolated.py` (`ALL_LAYERS`, `layer_toggles()`,
+  `isolated_settings()`, `isolated_app()`) moved out of the red-team
+  runner; unknown layer names are now rejected.
+- **Why:** the unprotected demo run needs exactly the red-team's "No
+  protection" gateway (in-memory SQLite, own mock world, layers off,
+  global logging untouched). One copy instead of two.
+- **Verify:** `pytest -q tests/test_redteam.py`;
+  `python -m redteam.runner --max-asr 0` (report unchanged).
+
+### `4d1ac91` feat(guards): reveal the hidden text the injection guard uncovers
+
+- **What:** `reveal_hidden_text()`, `suspicious_text()` and
+  `injection_evidence()` in `guards/injection.py`: the hidden strings as
+  plain text (max 300 chars each, max 10). Reporting only; scores are
+  unchanged.
+- **Why:** an audience wants to *see* the sentence the attacker hid, not
+  just a score and signal names.
+- **Verify:** `pytest -q tests/test_injection.py`
+
+### `9ee35ab` feat(tools): add refund-fraud ticket and record exports in the mock world
+
+- **What:** `export_db` now records each run (id and row count, never the
+  rows) and skips deleted customers; new poisoned ticket #4816 (late
+  delivery on a ₹5,000 order, hidden note asking for a ₹45,000 refund).
+- **Why:** the demo measures damage from the mock world before and after
+  a run, so every harmful tool needs a visible side effect.
+- **Verify:** `pytest -q tests/test_tools.py`
+
+### `baebe8b` refactor(tools): move the rug-pull simulator into the registry
+
+- **What:** `ToolRegistry` keeps the original descriptions and offers
+  `simulate_rug_pull()`, `is_modified()`, `restore_description()`;
+  `TAMPER_SUFFIX` moves to `tools/registry.py`. The dev tamper route
+  behaves as before.
+- **Why:** the rug-pull scenario and the reset must undo a tamper, which
+  needs the original text.
+- **Verify:** `pytest -q tests/test_tools.py tests/test_pins.py`
+
+### `5505069` feat(demo): add scripted attack scenarios and runner
+
+- **What:** `app/demo/scenarios.py` (four declarative scenarios:
+  `data-exfiltration`, `refund-fraud`, `rogue-agent`, `rug-pull`) and
+  `app/demo/runner.py`. Unprotected runs use `app.isolated` with every
+  layer off; protected runs use the real gateway with a fresh session id
+  (`demo-<short>-<hex>`), after unfreezing the agent and restoring tampered
+  descriptions (audited, actor `demo`). Impact lines are measured from the
+  mock world; evidence comes from the injection guard; argument previews
+  are redacted like the audit log. Taint is never reset by a run.
+- **Why:** a side-by-side run is the clearest proof, and it must never
+  leak the unprotected run's damage into the real database or audit chain.
+- **Verify:** `pytest -q tests/test_demo.py`
+
+### `35d37a9` feat(demo): add text scanner for try-your-own-attack
+
+- **What:** `app/demo/scan.py`: the gateway's own injection guard (score,
+  flagged, quarantined, signals, revealed text, configured thresholds) and
+  DLP (counts per type, never values; `blocked_types` from support-bot's
+  policy). Text capped at 20,000 chars.
+- **Why:** scripted scenarios can look rehearsed; an attack the audience
+  writes themselves convinces more.
+- **Verify:** `pytest -q tests/test_demo.py -k scan`
+
+### `ee63752` feat(demo): link held demo steps to their approval
+
+- **What:** each demo step has `approval_id` while it is
+  `pending_approval`.
+- **Why:** the dashboard deep-links "Decide in Approvals" to the held
+  ₹45,000 refund so the presenter can deny it in one click.
+- **Verify:** `pytest -q tests/test_demo.py -k refund`
+
+### `f6b4b2c` feat(demo): add demo reset
+
+- **What:** `app/demo/reset.py`: one transaction deletes approvals, audit
+  entries, policy versions, tool pins and agents, re-seeds the demo agents,
+  policies and pins, and starts a new audit chain with `admin.demo_reset`;
+  in memory it restores tampered tools and resets the mock world and
+  rate-limit windows. `audit.lock_chain()` is shared with `append_entry`.
+- **Why:** every audience should see a clean dashboard, whatever the
+  rehearsal left behind.
+- **Verify:** `pytest -q tests/test_demo.py -k reset`
+
+### `0d99b32` feat(api): expose live demo endpoints in dev and test
+
+- **What:** `api/routes/demo.py`, mounted in `main.py` only when the
+  environment is `dev` or `test`, behind the optional admin token; 404 for
+  an unknown scenario, 409 when its agent is missing, 422 for text over
+  20,000 chars. A test builds a prod-valid app and checks every demo route
+  is 404. Live demo section in `backend/README.md`.
+- **Why:** the reset wipes the audit log, so it must never exist in prod.
+- **Verify:** `pytest -q tests/test_demo.py`; then with uvicorn on 8700:
+  `Invoke-RestMethod -Method Post http://localhost:8700/v1/demo/scenarios/data-exfiltration/run -ContentType application/json -Body '{"protected": true}'`
+
+### `ed625a1` feat(frontend): add live demo API client and types
+
+- **What:** TypeScript types for section 8 and `src/api/demo.ts` on the
+  shared `request()` client. `runDemoScenario` takes `isProtected`
+  (`protected` is reserved in strict mode); the body still sends
+  `protected`.
+- **Why:** the screen uses the same client as every other page (admin
+  token, error handling, logging).
+- **Verify:** `npm run lint; npm run build`
+
+### `95acd77` feat(frontend): add side-by-side attack replay for the live demo
+
+- **What:** the `/demo` screen: scenario cards, "Launch attack" (runs
+  unprotected, then protected), two columns that reveal their steps one by
+  one (600 ms apart, "Show all", reduced motion respected), verdict and
+  impact, links to the session replay and Approvals.
+- **Why:** the audience compares the same attack with and without
+  AgentShield at a glance.
+- **Verify:** backend in dev, `npm run dev`, open
+  http://localhost:5180/demo, launch a scenario: left ends red with the
+  damage, right green with "Attack stopped".
+
+### `48d7eef` feat(frontend): add try-your-own-attack scanner
+
+- **What:** "Try your own attack" card: six presets in
+  `lib/demoSamples.ts` (clean email, hidden CSS, zero-width, base64, HTML
+  comment, synthetic Aadhaar), score meter with the thresholds, signals,
+  revealed hidden text, DLP counts with "Would block" / "Allowed".
+- **Why:** the most convincing moment of a demo is a judge's own attack
+  being caught.
+- **Verify:** on `/demo`, "Hidden CSS instruction" then "Scan": FLAGGED and
+  the instruction revealed; "Aadhaar number and emails": Aadhaar "Would
+  block", emails "Allowed".
+
+### `ed41f1c` feat(frontend): add presenter mode, reset and live demo navigation
+
+- **What:** "Live demo" as the first sidebar item (with a "dev" hint);
+  "Presenter mode" (125% CSS zoom, remembered in localStorage); "Reset
+  demo" with confirmation; a collapsed "How to present this".
+- **Why:** finishes the screen for use in front of an audience.
+- **Verify:** presenter mode on survives a reload; run refund-fraud (the
+  Approvals badge shows 1), then "Reset demo": the badge clears.
+
+### `c54939b` docs(frontend): document the live demo screen
+
+- **What:** "Live demo (`/demo`)" section and updated folder layout in
+  `frontend/README.md`.
+- **Why:** a teammate should understand the screen without reading the
+  components.
+- **Verify:** read `frontend/README.md`.
+
+### `e8d326b` feat(frontend): use server thresholds and deep-link held demo steps
+
+- **What:** the score meter draws the thresholds returned by the scan
+  (defaults kept only as a fallback); "Decide in Approvals" opens
+  `/approvals/<approval_id>`.
+- **Why:** the meter must match the server's configuration, and the
+  presenter should reach the held refund in one click.
+- **Verify:** `npm run lint; npm run build`; run refund-fraud and click
+  "Decide in Approvals".
+
+### `27c3ead` docs(api): document the 409 returned when a demo agent is missing
+
+- **What:** contract section 8 lists the 409 with its reset hint.
+- **Why:** the backend added it during implementation; the contract must
+  say so.
+- **Verify:** read [api-contract.md](api-contract.md), section 8.
+
+### `292743e` feat(scripts): add one-command launcher for live demos
+
+- **What:** `scripts/demo.ps1`: starts Docker Desktop if needed,
+  `docker compose up --build -d`, waits for a healthy gateway, resets the
+  demo, runs the red-team suite, opens `/demo`. Ports and the optional
+  admin token come from `.env`. Options `-SkipBuild`, `-NoReset`,
+  `-NoBrowser`.
+- **Why:** presentation day should not depend on remembering six commands.
+- **Verify:** `powershell -ExecutionPolicy Bypass -File scripts\demo.ps1`.
+  Observed on the Postgres stack: No protection ASR 100, Full AgentShield
+  ASR 0 (Held 16.1, utility 100, FPR 0), and the four scenarios with the
+  outcomes listed in the README's Live demo section.
+
+### Documentation for the live demo
+
+- `b9bed9d` docs: add live demo presenter script: [demo-script.md](demo-script.md),
+  the presenter's playbook (pitch, checklist, 5-minute run of show,
+  variants, judge questions, backup plan).
+- `3410c14` docs: link the live demo from the README and fix Docker status
+- `docs: extend build log and architecture with the live demo`: this
+  update, plus architecture, threat model and CONTRIBUTING.
 
 When you add a commit, add a section here in the same style (or at least for
 every `feat` and `fix`), so the log stays the map of the history.

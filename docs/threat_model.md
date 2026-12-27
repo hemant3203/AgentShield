@@ -1,4 +1,4 @@
-# AgentShield threat model (v1.1)
+# AgentShield threat model (v1.2)
 
 This document lists what AgentShield protects, who it protects against, where
 the trust boundaries are, which attacks we considered, which layer mitigates
@@ -12,7 +12,8 @@ complete protection.
 Version history: v1 was written after the first build; v1.1 follows the
 backend security review (commits `207201f` to `da9148c`, see
 [build-log.md](build-log.md)), which fixed several of the residual risks v1
-listed.
+listed. v1.2 adds the dev/test-only live demo endpoints (Phase 10 of the
+build log) to the residual risks.
 
 ## 1. System in one picture
 
@@ -124,7 +125,8 @@ These are known and not (fully) mitigated today.
 | Wrong capability labels | capabilities and `untrusted_output` are declared by hand in `tools/registry.py`; a mislabelled tool skips taint, scanning or outbound DLP (the `reply_ticket` gap found in v1 was exactly this). Data that outsiders can write into the CRM (names, notes) is not scanned | review labels in every tool PR; scan more result types |
 | Paraphrased or encoded exfiltration | DLP matches known formats; data that is summarised, translated or encrypted passes | semantic checks, Presidio, egress allow-lists |
 | Trust on first use for pins | a description that is malicious *before* first start gets pinned as good | review descriptions before first pin; scan descriptions for injection |
-| Rug-pull re-pin quirk (dev) | the dev tamper endpoint changes a description in memory only. If an operator re-pins the tampered text, a restart restores the original text, which then no longer matches the pin and is blocked until re-pinned | fail-safe today (blocks, never allows); document, or persist simulated descriptions |
+| Rug-pull re-pin quirk (dev) | the dev tamper endpoint changes a description in memory only. If an operator re-pins the tampered text, a restart restores the original text, which then no longer matches the pin and is blocked until re-pinned | fail-safe today (blocks, never allows); `POST /v1/demo/reset` (or a protected demo run for that scenario's tools) restores the original text and re-pins it |
+| Live demo endpoints in a reachable dev deployment | `/v1/demo/*` exists whenever `AGENTSHIELD_ENVIRONMENT` is `dev` or `test`, where the admin token is optional. Anyone who can reach the gateway's port can then call `POST /v1/demo/reset`, which deletes the whole audit log, all approvals, all agents (not only the demo ones) and policy history, and starts a new valid chain; and a protected demo run unfreezes its agent and re-pins its tools (audited, actor `demo`). Docker publishes the port on all host interfaces, so on a shared network (e.g. hackathon Wi-Fi) that can include other people | accepted for dev/test only: wiping the history is what a demo needs, the wipe itself is a WARNING log line and the first entry of the new chain (`admin.demo_reset`), and the routes are never mounted in `prod` (tested: every demo route is 404 in a prod-valid app). Set `AGENTSHIELD_ADMIN_TOKEN` when presenting on a shared network ([demo-script.md](demo-script.md#7-backup-plan)); never use a `dev` deployment for real data |
 | Taint window length | after `taint.window_min` minutes the agent is trusted again, even if the poisoned text is still in its context | longer windows for high-tier agents; taint until the agent's context is reset |
 | Single gateway | if it is down, agents cannot act (fail closed); if it is bypassed (agent given real credentials), nothing is enforced | deployment rule: agents never hold tool credentials |
 

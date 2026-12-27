@@ -27,9 +27,22 @@ interface PipelineViewProps {
   shown: number;
   /** Accessible name, e.g. "Checkpoints for call 2". */
   label?: string;
+  /**
+   * Announce each newly revealed checkpoint to screen readers. Off where
+   * several pipelines are on screen at once (real-life cases), which
+   * would otherwise all talk at the same time.
+   */
+  announce?: boolean;
 }
 
-export default function PipelineView({ checkpoints, layers, response, shown, label = 'The 8 checkpoints' }: PipelineViewProps) {
+export default function PipelineView({
+  checkpoints,
+  layers,
+  response,
+  shown,
+  label = 'The 8 checkpoints',
+  announce = true,
+}: PipelineViewProps) {
   const rows: PlaygroundCheckpoint[] =
     checkpoints.length > 0
       ? [...checkpoints].sort((a, b) => a.step - b.step)
@@ -45,9 +58,11 @@ export default function PipelineView({ checkpoints, layers, response, shown, lab
 
   return (
     <>
-      <p className="sr-only" role="status" aria-live="polite">
-        {latest ? `Checkpoint ${latest.step}, ${latest.name}: ${STATUS_WORDS[latestStep?.status ?? 'skip']}.` : ''}
-      </p>
+      {announce && (
+        <p className="sr-only" role="status" aria-live="polite">
+          {latest ? `Checkpoint ${latest.step}, ${latest.name}: ${STATUS_WORDS[latestStep?.status ?? 'skip']}.` : ''}
+        </p>
+      )}
       <ol aria-label={label} className="flex flex-col gap-3">
         {rows.map((checkpoint, index) => {
           const phase: CheckpointPhase = !response ? 'idle' : index < shown ? 'revealed' : 'waiting';

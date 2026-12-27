@@ -74,7 +74,8 @@ src/
                 approvals, tools, redteam, demo
   hooks/        useApi (load + poll + abort), useAction (mutations),
                 usePolling, useNow, useLiveEvents, usePendingApprovals,
-                useDemoRun, useStaggeredReveal, usePresenterMode (live demo)
+                useDemoRun, useStaggeredReveal, usePresenterMode (live demo),
+                useTheme (light / dark / system)
   components/   shared building blocks: Layout, Sidebar, Card, StatCard,
                 Badge, DecisionBadge, BarRow, StepList, JsonBlock, Modal,
                 ConfirmDialog, Button, EmptyState, ErrorState, Spinner, ...
@@ -150,6 +151,68 @@ script (timings, talking points, judge questions, backup plan) is
 [`../docs/demo-script.md`](../docs/demo-script.md); `scripts/demo.ps1` starts
 the Docker stack and opens this page in one command.
 
+## Theming and dark mode
+
+The dashboard has a light and a dark theme. The **Theme** control at the
+bottom of the sidebar offers Light / Dark / System; the default is System,
+which follows the operating system (`prefers-color-scheme`) and switches
+live when it changes. The choice is stored in `localStorage` as
+`agentshield.theme` and shared across open tabs.
+
+How it works:
+
+1. **Colours are CSS variables.** `tailwind.config.js` redefines the
+   `zinc`, `blue`, `red`, `emerald` and `amber` scales (50-950) and `white`
+   as `rgb(var(--color-<name>-<shade>) / <alpha-value>)`. Class names stay
+   the same (`bg-zinc-100`, `text-blue-700`, `bg-zinc-900/40` all work).
+2. **Light values** are generated from Tailwind's default palette by a small
+   plugin in `tailwind.config.js`, so light mode looks exactly as before.
+   **Dark values** are in `src/index.css` under `:root.dark`, tuned by role:
+   `white` = card surface, `zinc-100`/`zinc-50` = page and inset wells,
+   `zinc-200..400` = hairlines and borders, `zinc-500..950` = text. Accent
+   scales are mirrored (shade N takes Tailwind's 1000-N), so text shades get
+   lighter and pale tints become deep tinted surfaces.
+3. **Switching** = the `dark` class on `<html>` (`darkMode: 'class'`).
+   `public/theme-init.js` sets it before the first paint (a blocking,
+   same-origin script in `<head>`, so there is no white flash and it works
+   under a `script-src 'self'` CSP); `src/hooks/useTheme.ts` keeps it in sync
+   afterwards and sets `color-scheme` so native controls and scrollbars
+   match. Keep the two files' logic in step.
+4. **The toggle** is `src/components/ThemeToggle.tsx` (a `SegmentedControl`
+   with `aria-pressed` buttons).
+
+**New components get dark mode for free** as long as they use the themed
+palettes with the usual roles:
+
+| Use | Class | Light | Dark |
+|---|---|---|---|
+| Page background | `bg-zinc-100` | #f4f4f5 | #111114 |
+| Card / panel | `bg-white` + `border-zinc-300` | white | #1c1c21 |
+| Inset well (code, hints) | `bg-zinc-50` / `bg-zinc-100` | light grey | darker than the card |
+| Body / secondary / hint text | `text-zinc-900` / `-600` / `-500` | dark greys | light greys (15:1 / 8.6:1 / 6.1:1 on a card) |
+| Control border | `border-zinc-400` | #a1a1aa | #6c6c75 |
+| Solid "inverted" fill | `bg-zinc-900 text-white` | black, white text | near-white, dark text |
+| Primary button | `bg-blue-600 text-white` | blue, white text | light blue, dark text |
+| Danger / success text | `text-red-600`, `text-emerald-700` | | lightened, AA on dark |
+| Tinted badge | `bg-red-50 text-red-800` | pale red | deep red, light text |
+
+Rules:
+
+- Do **not** use other palettes (`gray`, `slate`, `green`, `yellow`, ...),
+  hex values, or inline `style={{ color }}`: they do not follow the theme.
+  Add a palette to `THEMED_PALETTES` in `tailwind.config.js` (and its dark
+  values to `src/index.css`) if you really need one.
+- `text-white` means "the card colour", not literally white: it is right on
+  solid zinc-900 / blue-600 / red-600 / emerald-600 fills, wrong on a photo.
+- `black` is not themed. Use it only for things that must stay dark in both
+  themes, such as the modal scrim (`dark:bg-black/60`).
+- SVG icons should use `stroke="currentColor"` / `fill="currentColor"`.
+- Use a `dark:` variant only when a component needs a different *class* in
+  dark mode, not just a different colour (the modal scrim is the one case).
+- Check new screens in both themes: pick Dark in the sidebar, or in Chrome /
+  Edge DevTools use Rendering > "Emulate CSS prefers-color-scheme" with the
+  toggle on System.
+
 ## Conventions
 
 - **Types come from the contract.** Add or change a field in
@@ -169,6 +232,7 @@ the Docker stack and opens this page in one command.
   colour, dialogs trap focus, and every form field has a label.
 - **Styling:** Tailwind utility classes only; `src/index.css` is the single
   CSS file. Palette: zinc greys, white cards with zinc-300 borders, blue-600
-  for the one primary action per screen.
+  for the one primary action per screen. Stick to the themed palettes so
+  dark mode works (see "Theming and dark mode").
 - **Commits:** Conventional Commits with scope `frontend` (or `docker`), see
   [`../CONTRIBUTING.md`](../CONTRIBUTING.md).

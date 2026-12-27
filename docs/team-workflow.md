@@ -31,10 +31,15 @@ How it worked in practice:
 4. **Review → fix loop.** The reviewer read the finished work and listed
    findings. Each accepted finding became its own small `fix(...)` commit that
    names the problem ("Found in code review: ..."), so the history shows what
-   was wrong and why it changed (see Phase 4 in the build log). Problems found
-   by running things, not by review, were handled the same way, for example
-   `8d75eeb` (taint with approvals disabled) and `d68b515` (the one false
-   positive from the first red-team run).
+   was wrong and why it changed. The dashboard went through this loop in
+   Phase 4 of the build log, the backend in Phase 7: the reviewer numbered
+   its findings (M1 to M6, S1 to S8), the backend builder fixed them one
+   commit per finding with a regression test, and the body of each fix
+   starts with the finding number (`git log --grep "Code review"`).
+   Problems found by running things or by writing the docs were handled the
+   same way, for example `8d75eeb` (taint with approvals disabled),
+   `d68b515` (the one false positive from the first red-team run) and
+   `da9148c` (the `reply_ticket` gap found while writing the threat model).
 5. **Verification before merge.** Backend tests, `ruff`, the red-team gate and
    the frontend lint + build were run before the branches were merged, and
    every commit message says how to test it. Anything that could not
@@ -76,7 +81,9 @@ Naming: `feature/<module>-<short-name>`, `fix/<short-name>`,
   direct pushes.
 - The PR description lists what changed, how you tested it, and any contract
   or schema change.
-- CI (`.github/workflows/ci.yml`) must be green. It runs on every PR.
+- CI (`.github/workflows/ci.yml`) must be green. It runs on every PR and on
+  every push to `main`, `feature/**` and `fix/**`, so you see results before
+  opening the PR.
 - Small PRs get reviewed faster: one module step per PR.
 
 ### Keep the contract in sync
@@ -126,8 +133,10 @@ each, one branch each.
 
 | Area | Task | Module |
 |---|---|---|
-| Backend | close the `reply_ticket` gap: bulk-PII checks or taint for replies to outsider-written tickets, plus a red-team case | M5 / taint |
-| Backend | key rotation and revocation endpoint; refuse demo seeding when `ENVIRONMENT=prod` | M2 |
+| Backend | key rotation and revocation endpoint (today freezing the agent is the only cut-off) | M2 |
+| Backend | anchor the audit `head_hash` outside the database (detects tail truncation) | M8 |
+| Backend | Redis for rate-limit windows shared across replicas | M3 |
+| Frontend + backend | real logins (SSO / OIDC) so `decided_by` is the verified approver, not free text | M6 / M9 |
 | Backend | Alembic migrations (first migration = current schema) | infra |
 | Backend | trained injection classifier behind the existing `Classifier` interface, evaluated with the runner's detector table | M4 |
 | Backend | AgentDojo / InjecAgent integration with a real model | M10 |

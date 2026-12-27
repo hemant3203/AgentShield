@@ -11,11 +11,14 @@
 # Host ports come from .env (see .env.example) so they can be changed without
 # editing this file if they clash with another container on your machine.
 #
-# Ports are published on 127.0.0.1 only (BIND_ADDRESS). In dev the dashboard
+# Ports are published on the loopback addresses only: BIND_ADDRESS (IPv4,
+# 127.0.0.1) and BIND_ADDRESS_V6 (IPv6, [::1]). In dev the dashboard
 # endpoints, including the live-demo reset, need no token, so on shared Wi-Fi
-# (a hackathon venue) nobody else must be able to reach them. Set
-# BIND_ADDRESS=0.0.0.0 only on a trusted network, together with
-# AGENTSHIELD_ADMIN_TOKEN.
+# (a hackathon venue) nobody else must be able to reach them. Both loopbacks
+# are bound because Windows resolves "localhost" to ::1 first; with IPv4 only,
+# every new connection to http://localhost waited ~0.7 s for the fallback.
+# Set BIND_ADDRESS=0.0.0.0 (and BIND_ADDRESS_V6=[::]) only on a trusted
+# network, together with AGENTSHIELD_ADMIN_TOKEN.
 # =============================================================================
 
 name: agentshield
@@ -75,6 +78,7 @@ services:
       AGENTSHIELD_CORS_ORIGINS: '["http://localhost:${FRONTEND_HOST_PORT:-8780}","http://localhost:5180"]'
     ports:
       - "${BIND_ADDRESS:-127.0.0.1}:${BACKEND_HOST_PORT:-8700}:8700"
+      - "${BIND_ADDRESS_V6:-[::1]}:${BACKEND_HOST_PORT:-8700}:8700"
     depends_on:
       db:
         condition: service_healthy
@@ -84,6 +88,7 @@ services:
     restart: unless-stopped
     ports:
       - "${BIND_ADDRESS:-127.0.0.1}:${FRONTEND_HOST_PORT:-8780}:80"
+      - "${BIND_ADDRESS_V6:-[::1]}:${FRONTEND_HOST_PORT:-8780}:80"
     depends_on:
       - backend
 

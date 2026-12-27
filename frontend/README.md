@@ -2,8 +2,8 @@
 
 React + TypeScript + Tailwind CSS dashboard for the AgentShield gateway:
 live events, session replay, human approvals, agents and policies,
-red-team results, the architecture diagram, and a live demo screen for
-presentations.
+red-team results, the architecture diagram, and two dev-only screens for
+presentations: the live demo and the playground.
 
 The API it talks to is defined in [`../docs/api-contract.md`](../docs/api-contract.md);
 `src/api/types.ts` mirrors it field by field.
@@ -71,23 +71,25 @@ Remove it with `localStorage.removeItem('agentshield.adminToken')`.
 src/
   api/          client.ts (request<T>, ApiError), types.ts (the contract),
                 one module per resource: overview, sessions, agents,
-                approvals, tools, redteam, demo
+                approvals, tools, redteam, demo, playground
   hooks/        useApi (load + poll + abort), useAction (mutations),
                 usePolling, useNow, useLiveEvents, usePendingApprovals,
                 useDemoRun, useStaggeredReveal, usePresenterMode (live demo),
+                useCallDraft, usePlaygroundSession, usePresetRun (playground),
                 useTheme (light / dark / system)
   components/   shared building blocks: Layout, Sidebar, Card, StatCard,
                 Badge, DecisionBadge, BarRow, StepList, JsonBlock, Modal,
                 ConfirmDialog, Button, EmptyState, ErrorState, Spinner, ...
-    overview/ replay/ approvals/ agents/ redteam/ demo/
+    overview/ replay/ approvals/ agents/ redteam/ demo/ playground/
                 panels used by one screen each
   pages/        one file per route; owns data loading and composition
   lib/          format (numbers, ₹, times, hashes), logger, labels,
                 pipeline (the 8 steps), approval, auditEvent, events, download,
-                demoSamples (scanner presets), injection (score thresholds)
+                demoSamples (scanner presets), injection (score thresholds),
+                playgroundArgs / playgroundLayers / playgroundExpected
 ```
 
-Routes: `/demo` Live demo (dev/test backends only) · `/` Overview · `/sessions` and `/sessions/:sessionId` Session replay ·
+Routes: `/demo` Live demo and `/playground` Playground (dev/test backends only) · `/` Overview · `/sessions` and `/sessions/:sessionId` Session replay ·
 `/approvals` and `/approvals/:approvalId` · `/agents` (`?agent=<id>`) ·
 `/redteam` · `/architecture`.
 
@@ -150,6 +152,80 @@ text. Press "Reset demo" before the next audience. The full presenter
 script (timings, talking points, judge questions, backup plan) is
 [`../docs/demo-script.md`](../docs/demo-script.md); `scripts/demo.ps1` starts
 the Docker stack and opens this page in one command.
+
+## Playground (`/playground`)
+
+An interactive simulator for building trust: a manager or judge sends any
+tool call as any agent and watches each of the 8 checkpoints decide, then
+switches protections off to see what each one contributes. It uses the
+dev-only endpoints in section 9 of the API contract; on any other backend
+the catalog answers 404 and the page explains how to enable dev mode.
+
+What is on the screen:
+
+1. **Header:** the same "Presenter mode" switch as the Live demo (shared
+   setting, 125% zoom).
+2. **Build a call** (left):
+   - the session: its id (assigned by the backend on the first call),
+     "New session", and why calls in one session share history (taint,
+     circuit breaker, approvals look at it);
+   - agent (tier and status; frozen agents stay selectable and are
+     labelled, because "what does a frozen agent get?" is a good live
+     question);
+   - tool, grouped into the ones this agent's rule book allows and the
+     ones it does not (trying a forbidden tool is a valid experiment);
+   - one field per catalog parameter: `string` input, `text` textarea,
+     `string_list` comma/line-separated input with chips showing exactly
+     what is sent, `number`/`integer` number input; "Fill example"; a
+     "Raw JSON" editor for power users (and for preset arguments the form
+     cannot show);
+   - the send button says where the call runs: "Send to the real gateway"
+     or "Send to the sandbox". Missing fields and bad JSON are reported
+     before sending; a 422/404 from the backend shows its readable
+     `detail` next to the button.
+3. **Protections** (left): one switch per catalog layer with its plain
+   sentence. With any switch off the banner says "Some protections are
+   off: this call runs in a safe sandbox copy, the real system is not
+   affected." (the backend runs such calls in an isolated gateway and
+   never writes them to the real audit log).
+4. **What happened** (right): the 8 checkpoints as cards on a vertical
+   line, revealed one by one (700 ms apart; "Show all";
+   `prefers-reduced-motion` shows them at once). Each card: number, name,
+   the catalog's plain sentence, the status as icon + colour + word
+   (pass ✓ green, fail ✗ red, warn ! amber, skip – grey), the response's
+   plain explanation and the gateway's technical detail. Checkpoints whose
+   layers were switched off are dashed and say "Switched off". Then the
+   verdict: outcome, decision badge, `summary`, where it ran (audit entry
+   or sandbox), the callout "With <layer> on, this would have been
+   blocked at checkpoint N" with a button to turn it back on, the tool
+   result as plain text (the `<untrusted_data>` wrapper is left visible
+   and explained) and links to Session replay (real-gateway calls only)
+   and Approvals (when held on the real gateway).
+5. **This session's calls** (right): newest first with decision badge and
+   a "sandbox" tag; click one to see it again (no animation).
+6. **Real-life cases** (bottom): one card per preset (category, OWASP
+   tag, real-world sentence, expected outcome). "Run case" plays its calls
+   in order in a fresh session with the current switches; each call is a
+   collapsible row with its full pipeline (blocked / flagged / held rows
+   start open). The run ends with "Expected vs what happened": the
+   contract gives `expected` only as a sentence, so
+   `src/lib/playgroundExpected.ts` reads its outcome words (blocked,
+   flagged, held for approval, runs normally) and checks each happened in
+   some call; both texts are always shown. "Load into editor" puts the
+   first call into the form.
+
+A suggested live script: send the example `send_email` (allowed), change
+`to` to `attacker@evil.com` (blocked at checkpoint 3), switch the policy
+engine off and send again (sandbox: "would have been blocked at
+checkpoint 3"), turn it back on from the callout, then run the "Fake
+supplier invoice" case. Real-gateway calls show up in Session replay and
+Approvals like any other agent traffic.
+
+Code: `src/pages/PlaygroundPage.tsx`, `src/components/playground/`,
+`src/hooks/useCallDraft.ts` (form state, form <-> JSON),
+`src/hooks/usePlaygroundSession.ts` (session, history, reveal key),
+`src/hooks/usePresetRun.ts` (cases), `src/lib/playground*.ts`,
+`src/api/playground.ts`.
 
 ## Theming and dark mode
 

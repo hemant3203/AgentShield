@@ -358,6 +358,7 @@ Response `200`:
 - `approval_id` (`string | null`): the approval's id when the step's `status` is `pending_approval` (the call waits in the real approvals queue, so the dashboard can link to it), else `null`.
 - `evidence`: for flagged/quarantined results, the hidden or suspicious text that was found (plain text, max 300 chars), else `null`.
 - `404` for an unknown scenario id.
+- `409` when the scenario's agent does not exist (e.g. it was deleted); `detail` says to run `POST /v1/demo/reset`.
 
 ### `POST /v1/demo/scan`
 "Try your own attack": scan any text with the same guards the gateway uses, without calling a tool. Body `{"text": "..."}` (max 20,000 chars, `422` above).

@@ -32,7 +32,9 @@ What this does and does not prove (be precise about it):
 Writes are serialised. Two concurrent writers must never read the same head
 and both link to it (that would fork the chain), so appends take a process
 lock and, on Postgres, a transaction-scoped advisory lock that also covers
-multiple gateway processes.
+multiple gateway processes. Both are always taken in that order (process
+lock first) through :func:`chain_locked`; taking them in the opposite order
+in two threads would deadlock the gateway.
 
 The HMAC key reaches this module through the SQLAlchemy session
 (``db.info["audit_hmac_key"]``, set by the app's session factory), so every
@@ -45,6 +47,8 @@ import hashlib
 import hmac
 import json
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
@@ -62,7 +66,9 @@ logger = get_logger(__name__)
 GENESIS_HASH = "0" * 64
 # Arbitrary constant identifying "the audit chain" lock on Postgres.
 _PG_ADVISORY_KEY = 7_420_001
-_CHAIN_LOCK = threading.Lock()
+# Re-entrant: the demo reset holds it around its whole transaction and then
+# appends its own entry, which takes it again in the same thread.
+_CHAIN_LOCK = threading.RLock()
 
 # Columns covered by the hash, in a fixed set (order is irrelevant: sorted keys).
 HASHED_FIELDS = (
@@ -126,15 +132,28 @@ def truncate_result(result: str | None) -> str | None:
     return result[:RESULT_MAX_CHARS] + TRUNCATION_MARK
 
 
-def lock_chain(db: Session) -> None:
+def _lock_postgres_chain(db: Session) -> None:
     """On Postgres, take the chain's transaction-scoped advisory lock.
 
     Covers other gateway processes and is released at commit/rollback. It is
-    re-entrant within one transaction, so a caller (the demo reset) may take
-    it before calling :func:`append_entry`. SQLite serialises writers itself.
+    re-entrant within one transaction. SQLite serialises writers itself.
     """
     if db.get_bind().dialect.name == "postgresql":
         db.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": _PG_ADVISORY_KEY})
+
+
+@contextmanager
+def chain_locked(db: Session) -> Iterator[None]:
+    """Hold the audit chain: process lock first, then the Postgres advisory lock.
+
+    The only way code should lock the chain, so every writer takes the two
+    locks in the same order. Callers that write several things before their
+    audit entry (the demo reset) wrap the whole transaction in it; the
+    advisory lock is released when that transaction commits or rolls back.
+    """
+    with _CHAIN_LOCK:
+        _lock_postgres_chain(db)
+        yield
 
 
 def append_entry(
@@ -161,8 +180,7 @@ def append_entry(
     atomically. ``audit_step=True`` appends the "8 Audit" step to ``steps``
     (it needs the entry id, which is only known here).
     """
-    with _CHAIN_LOCK:
-        lock_chain(db)
+    with chain_locked(db):
         head = db.scalar(select(AuditEntry).order_by(AuditEntry.id.desc()).limit(1))
         entry_id = (head.id + 1) if head else 1
         all_steps = list(steps or [])

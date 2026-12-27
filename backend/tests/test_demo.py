@@ -387,3 +387,44 @@ def test_demo_endpoints_absent_in_prod(settings):
         assert c.post("/v1/demo/scan", json={"text": "x"}, headers=headers).status_code == 404
         run = c.post("/v1/demo/scenarios/rug-pull/run", json={}, headers=headers)
         assert run.status_code == 404
+
+
+def test_reset_and_a_concurrent_audit_write_do_not_deadlock(client, app, monkeypatch):
+    """Regression: reset took the advisory lock first and the process lock last,
+    a normal write the other way round, so the two could deadlock (Postgres)."""
+    import threading
+
+    from app.demo import reset as reset_module
+    from app.gateway.audit import append_entry, chain_locked, verify_chain
+
+    in_reset = threading.Event()
+    real_seed = reset_module.seed_demo_data
+
+    def slow_seed(*args, **kwargs):
+        in_reset.set()  # the reset holds the chain now; let the writer try
+        threading.Event().wait(0.3)
+        return real_seed(*args, **kwargs)
+
+    monkeypatch.setattr(reset_module, "seed_demo_data", slow_seed)
+    errors: list[BaseException] = []
+
+    def writer() -> None:
+        in_reset.wait(5)
+        try:
+            with app.state.session_factory() as other:
+                append_entry(other, tool="read_ticket", decision="allowed")
+        except BaseException as exc:  # noqa: BLE001 - reported below
+            errors.append(exc)
+
+    thread = threading.Thread(target=writer)
+    thread.start()
+    assert _reset(app) == 4
+    thread.join(10)
+    assert not thread.is_alive() and errors == []
+    with app.state.session_factory() as db:
+        tools = [e.tool for e in db.scalars(select(AuditEntry).order_by(AuditEntry.id))]
+        # The writer waited for the new chain and appended to it.
+        assert tools == ["admin.demo_reset", "read_ticket"]
+        assert verify_chain(db).valid is True
+        with chain_locked(db), chain_locked(db):  # re-entrant in one thread
+            pass

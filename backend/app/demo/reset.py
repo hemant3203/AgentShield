@@ -29,7 +29,7 @@ from sqlalchemy.orm import Session
 from app.core.logging import get_logger
 from app.db.models import Agent, Approval, AuditEntry, PolicyVersion, ToolPin
 from app.demo.runner import DEMO_ACTOR
-from app.gateway.audit import lock_chain, record_admin_event
+from app.gateway.audit import chain_locked, record_admin_event
 from app.gateway.pipeline import Gateway
 from app.gateway.policy import SlidingWindowRateLimiter
 from app.seed import ensure_tool_pins, seed_demo_data
@@ -52,20 +52,22 @@ def reset_demo(db: Session, *, gateway: Gateway, policies_dir: Path) -> int:
     gateway.policy_engine.rate_limiter = SlidingWindowRateLimiter()
 
     try:
-        # Make concurrent audit writers (other workers) wait for the new chain.
-        lock_chain(db)
-        for model in _WIPE_ORDER:
-            db.execute(delete(model))
-        seed_demo_data(db, policies_dir, commit=False)
-        ensure_tool_pins(db, gateway.registry, actor=DEMO_ACTOR, commit=False)
-        # Appending commits the whole transaction (wipe + seed + pins + entry).
-        record_admin_event(
-            db,
-            "demo_reset",
-            actor=DEMO_ACTOR,
-            reasons=["Demo state reset: audit log, approvals, policies, agents and pins wiped"],
-            details={"restored_tools": restored},
-        )
+        # Hold the audit chain for the whole transaction, in the same lock
+        # order as every other writer, so concurrent tool calls (and other
+        # workers on Postgres) wait for the new chain instead of deadlocking.
+        with chain_locked(db):
+            for model in _WIPE_ORDER:
+                db.execute(delete(model))
+            seed_demo_data(db, policies_dir, commit=False)
+            ensure_tool_pins(db, gateway.registry, actor=DEMO_ACTOR, commit=False)
+            # Appending commits the whole transaction (wipe + seed + pins + entry).
+            record_admin_event(
+                db,
+                "demo_reset",
+                actor=DEMO_ACTOR,
+                reasons=["Demo state reset: audit log, approvals, policies, agents and pins wiped"],
+                details={"restored_tools": restored},
+            )
     except Exception:
         db.rollback()
         logger.exception("demo reset failed, database left unchanged")

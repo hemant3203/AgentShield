@@ -36,17 +36,35 @@ function Write-Step([string]$Message) {
     Write-Host "==> $Message" -ForegroundColor Cyan
 }
 
-function Get-EnvPort([string]$Name, [int]$Default) {
-    # Read a port override from .env if present, so the script matches compose.
+function Get-EnvValue([string]$Name) {
+    <#
+      Read NAME=value from .env the way docker compose does for simple lines:
+      ignores a trailing "# comment", surrounding quotes and blank values, so a
+      copied .env.example ("AGENTSHIELD_ADMIN_TOKEN=   # if set...") yields
+      $null instead of "#".
+    #>
     $envFile = Join-Path $repoRoot '.env'
-    if (Test-Path $envFile) {
-        $line = Select-String -Path $envFile -Pattern "^\s*$Name\s*=\s*(\d+)" | Select-Object -First 1
-        if ($line) { return [int]$line.Matches[0].Groups[1].Value }
-    }
+    if (-not (Test-Path $envFile)) { return $null }
+    $line = Select-String -Path $envFile -Pattern "^\s*$Name\s*=(.*)$" | Select-Object -First 1
+    if (-not $line) { return $null }
+    $value = ($line.Matches[0].Groups[1].Value -replace '\s+#.*$', '').Trim()
+    $value = $value.Trim('"').Trim("'")
+    if ([string]::IsNullOrWhiteSpace($value) -or $value.StartsWith('#')) { return $null }
+    return $value
+}
+
+function Get-EnvPort([string]$Name, [int]$Default) {
+    # Port overrides from .env, so the script matches docker compose.
+    $value = Get-EnvValue $Name
+    if ($value -match '^\d+$') { return [int]$value }
     return $Default
 }
 
 function Test-DockerEngine {
+    # Windows PowerShell 5.1 turns a native command's stderr into a
+    # terminating error when $ErrorActionPreference is 'Stop', so "engine not
+    # running" would throw here instead of returning $false. Relax it locally.
+    $ErrorActionPreference = 'Continue'
     docker info *> $null
     return ($LASTEXITCODE -eq 0)
 }
@@ -58,11 +76,8 @@ $dashboard = "http://localhost:$frontendPort"
 
 # The admin token is optional in dev; send it only if .env sets one.
 $headers = @{}
-$envFile = Join-Path $repoRoot '.env'
-if (Test-Path $envFile) {
-    $tokenLine = Select-String -Path $envFile -Pattern '^\s*AGENTSHIELD_ADMIN_TOKEN\s*=\s*(\S+)' | Select-Object -First 1
-    if ($tokenLine) { $headers['X-Admin-Token'] = $tokenLine.Matches[0].Groups[1].Value }
-}
+$adminToken = Get-EnvValue 'AGENTSHIELD_ADMIN_TOKEN'
+if ($adminToken) { $headers['X-Admin-Token'] = $adminToken }
 
 # ---- 1. Docker ---------------------------------------------------------------
 Write-Step 'Checking Docker'
@@ -111,7 +126,9 @@ while ($true) {
 }
 Write-Host "    Gateway healthy (version $($health.version), mode $($health.mode), environment $($health.environment))."
 if ($health.environment -notin @('dev', 'test')) {
-    Write-Warning 'The live demo endpoints exist only when AGENTSHIELD_ENVIRONMENT is dev or test.'
+    # The demo endpoints are not mounted in prod (by design), so reset and the
+    # Live demo screen cannot work; stop with a clear message instead of a 404.
+    throw "The gateway runs with AGENTSHIELD_ENVIRONMENT=$($health.environment). The live demo needs dev or test: set it in .env and run this script again."
 }
 
 # ---- 4. Clean demo state -----------------------------------------------------------

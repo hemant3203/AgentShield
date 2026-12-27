@@ -111,19 +111,26 @@ try {
     Pop-Location
 }
 
+function Wait-Gateway {
+    # Poll /health until the gateway answers "healthy" (2-minute limit).
+    # Also used after a failed red-team run: compose restarts a crashed
+    # backend automatically (restart: unless-stopped), so we wait for it.
+    $deadline = (Get-Date).AddMinutes(2)
+    while ($true) {
+        try {
+            $result = Invoke-RestMethod "$api/health" -TimeoutSec 3
+            if ($result.status -eq 'healthy') { return $result }
+        } catch {
+            # not up yet; keep waiting
+        }
+        if ((Get-Date) -gt $deadline) { throw 'Gateway did not become healthy; check "docker compose logs backend".' }
+        Start-Sleep -Seconds 2
+    }
+}
+
 # ---- 3. Wait for health ----------------------------------------------------------
 Write-Step "Waiting for the gateway on port $backendPort"
-$deadline = (Get-Date).AddMinutes(2)
-while ($true) {
-    try {
-        $health = Invoke-RestMethod "$api/health" -TimeoutSec 3
-        if ($health.status -eq 'healthy') { break }
-    } catch {
-        # not up yet; keep waiting
-    }
-    if ((Get-Date) -gt $deadline) { throw 'Gateway did not become healthy; check "docker compose logs backend".' }
-    Start-Sleep -Seconds 2
-}
+$health = Wait-Gateway
 Write-Host "    Gateway healthy (version $($health.version), mode $($health.mode), environment $($health.environment))."
 if ($health.environment -notin @('dev', 'test')) {
     # The demo endpoints are not mounted in prod (by design), so reset and the
@@ -140,7 +147,16 @@ if (-not $NoReset) {
 
 # ---- 5. Red-team numbers -------------------------------------------------------------
 Write-Step 'Running the red-team suite (about 20 seconds)'
-$report = Invoke-RestMethod -Method Post "$api/redteam/run" -Headers $headers -TimeoutSec 300
+try {
+    $report = Invoke-RestMethod -Method Post "$api/redteam/run" -Headers $headers -TimeoutSec 300
+} catch {
+    # One retry: a dropped connection here has been seen once (backend
+    # process crash, auto-restarted by compose). The report is recomputed
+    # from scratch, so retrying is safe.
+    Write-Warning "Red-team run failed ($($_.Exception.Message)); waiting for the gateway and retrying once."
+    $null = Wait-Gateway
+    $report = Invoke-RestMethod -Method Post "$api/redteam/run" -Headers $headers -TimeoutSec 300
+}
 $report.configurations | Format-Table name, asr, held, utility, fpr, p95_ms -AutoSize | Out-String | Write-Host
 
 # ---- 6. Open the dashboard -------------------------------------------------------------

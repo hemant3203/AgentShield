@@ -155,7 +155,7 @@ replay exactly why a call was allowed or stopped. Details:
 No screenshots are committed yet. To add them, run the live demo, capture
 `/demo` after a data-exfiltration run, the Session replay, Approvals and
 Red-team screens, save them under `docs/images/` and link them here (the
-list in [docs/demo-script.md](docs/demo-script.md#7-backup-plan) doubles as
+list in [docs/demo-script.md](docs/demo-script.md#8-backup-plan) doubles as
 a presentation backup).
 
 ---

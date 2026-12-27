@@ -142,6 +142,6 @@ each, one branch each.
 | Backend | Alembic migrations (first migration = current schema) | infra |
 | Backend | trained injection classifier behind the existing `Classifier` interface, evaluated with the runner's detector table | M4 |
 | Backend | AgentDojo / InjecAgent integration with a real model | M10 |
-| Frontend | screenshots of the live demo for the README and slides (`docs/images/`, list in [demo-script.md](demo-script.md#7-backup-plan)) | M9 |
+| Frontend | screenshots of the live demo for the README and slides (`docs/images/`, list in [demo-script.md](demo-script.md#8-backup-plan)) | M9 |
 | DevOps | run `scripts/demo.ps1` on a second machine (and on Linux/macOS with plain `docker compose`), note anything that breaks | packaging |
 | Backend | MCP proxy mode | M11 |

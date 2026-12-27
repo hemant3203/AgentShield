@@ -122,8 +122,15 @@ A presentation feature, not part of the protection itself. Contract:
 | Launcher | Docker up, health wait, reset, red-team run, open `/demo` | `../../scripts/demo.ps1` |
 
 Design rules: the unprotected run must never touch the real database,
-audit chain, approvals or mock world; protected runs never reset taint (if
-leftover taint changed a call, the verdict says so); the scenarios are
+audit chain, approvals or mock world, and its log lines are tagged
+`isolated=True`; only one protected run or reset runs at a time
+(`runner.exclusive_demo()`, others get 409), and audit locks are always
+taken in the same order (`audit.chain_locked()`); a protected run's clean
+slate unfreezes the agent, resets its breaker count (`admin.breaker_reset`)
+and restores tools, but never resets taint (if leftover taint changed a
+call, the verdict says so); the reset changes in-memory state only after
+its database transaction committed; each step's evidence says whether it
+was hidden or merely suspicious (`evidence_kind`); the scenarios are
 scripts, like `demo_agent/`, so every run is reproducible.
 
 ## Modules and status
@@ -141,7 +148,7 @@ scripts, like `demo_agent/`, so every run is reproducible.
 | M9 | Dashboard | **Done** (7 screens incl. Live demo, presenter mode) | `frontend/src/` |
 | M10 | Red-team suite + ablation runner + CI gate | **Done** for the custom suite (31 attacks, 22 benign, 44 injection samples; reports ASR, Held, utility, FPR, p95); AgentDojo / InjecAgent and a load test planned | `../redteam/`, `.github/workflows/ci.yml` |
 | M11 | MCP proxy mode | **Started**: tool-description pinning done; the proxy itself is planned | `gateway/pins.py` |
-| – | Packaging | **Done** for local use: Dockerfiles and docker-compose verified with Docker Desktop on Windows (compose, Postgres 16); one-command demo launcher; CI done; cloud deployment planned | `Dockerfile`s, `docker-compose.yml`, `../../scripts/demo.ps1` |
+| – | Packaging | **Done** for local use: Dockerfiles and docker-compose verified with Docker Desktop on Windows (compose, Postgres 16), ports on loopback only by default, auto-restart under an init process; one-command demo launcher; CI done; cloud deployment planned | `Dockerfile`s, `docker-compose.yml`, `../../scripts/demo.ps1` |
 
 ## Additions beyond the original plan
 

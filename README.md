@@ -52,7 +52,10 @@ the injection score, the hidden text revealed and the personal data found.
 
 The live demo exists only when `AGENTSHIELD_ENVIRONMENT` is `dev` or `test`
 (the default in Docker Compose and locally), because its reset wipes the
-audit log. What to click and what to say, timings, judge questions and a
+audit log. Docker publishes the ports on this computer only by default, so
+nobody else on a shared Wi-Fi can reach it. One protected run or reset runs
+at a time; a second one gets a short "another demo run is in progress"
+note. What to click and what to say, timings, judge questions and a
 backup plan: **[docs/demo-script.md](docs/demo-script.md)**.
 
 ---
@@ -377,7 +380,7 @@ AgentShield/
 │   ├── policies/                one YAML policy per demo agent
 │   ├── redteam/                 attacks.yaml, benign.yaml, injection_samples.yaml, runner.py
 │   ├── demo_agent/              scripted demo story (run_scenario.py)
-│   ├── tests/                   pytest suite (375 tests)
+│   ├── tests/                   pytest suite (396 tests)
 │   └── Dockerfile
 ├── frontend/                    React 18 · Vite · TypeScript · Tailwind dashboard
 │   ├── src/api|hooks|components|pages|lib   (Live demo: pages/LiveDemoPage.tsx, components/demo/)
@@ -443,9 +446,18 @@ to start unless `AGENTSHIELD_ADMIN_TOKEN` is set and
 `AGENTSHIELD_AUDIT_HMAC_KEY` is missing. Generate secrets with
 `python -c "import secrets; print(secrets.token_urlsafe(32))"`.
 
-Docker Compose only (root `.env`): `BACKEND_HOST_PORT` (8700),
-`FRONTEND_HOST_PORT` (8780), `DB_HOST_PORT` (5442), `POSTGRES_USER`,
-`POSTGRES_PASSWORD`, `POSTGRES_DB`.
+Docker Compose only (root `.env`):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `BACKEND_HOST_PORT` / `FRONTEND_HOST_PORT` / `DB_HOST_PORT` | `8700` / `8780` / `5442` | host ports |
+| `BIND_ADDRESS` | `127.0.0.1` | IPv4 interface the ports are published on: this computer only. `0.0.0.0` exposes them on the network; do that only on a trusted network **and** with `AGENTSHIELD_ADMIN_TOKEN` set, because dev dashboard endpoints (including the demo reset) have no token |
+| `BIND_ADDRESS_V6` | `[::1]` | IPv6 interface for the gateway and dashboard ports. Windows resolves `localhost` to `::1` first, so without it every new connection waited about 0.7 s for the IPv4 fallback. `[::]` exposes them on the network (same rule as above) |
+| `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | `agentshield` | database credentials |
+
+The containers restart by themselves (`restart: unless-stopped`) and the
+gateway runs under an init process (`init: true`), so a crash brings it back
+in seconds (see [Limitations](#limitations)).
 
 Dashboard dev server only (`frontend/.env.local`): `VITE_API_PROXY_TARGET`
 (default `http://localhost:8700`).
@@ -463,7 +475,7 @@ and on every push to `main`, `feature/**` and `fix/**`.
 
 ```powershell
 # backend (from backend/)
-.venv\Scripts\python -m pytest -q                       # 375 tests
+.venv\Scripts\python -m pytest -q                       # 396 tests
 .venv\Scripts\ruff check .
 .venv\Scripts\ruff format --check .
 .venv\Scripts\python -m redteam.runner --max-asr 0      # security gate: fails if any attack gets through
@@ -521,6 +533,10 @@ Modules M1 to M11 are the build plan (see
 - The dashboard uses one shared admin token (required in prod, optional in
   dev).
 - The tools are mocks. Connecting real services is future work.
+- Known issue, under investigation: during a rehearsal the gateway container
+  crashed once (exit code 139, a native crash) in about 12 red-team runs; it
+  has not been reproduced. Docker restarts it in about 4 seconds and the
+  next crash will log every thread's stack (`PYTHONFAULTHANDLER=1`).
 
 AgentShield reduces risk; it does not make an agent safe. See
 [docs/threat_model.md](docs/threat_model.md) for residual risks and

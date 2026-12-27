@@ -80,7 +80,12 @@ call in both directions.**
       it scales the page by 125% and is remembered). If the room is large,
       add browser zoom (`Ctrl` + `+`).
 - [ ] Open a **second tab** with the Overview (http://localhost:8780/) so
-      you can switch to the live event feed without navigating.
+      you can switch to the live event feed without navigating. Keep `/demo`
+      open in **one** tab only: a second tab launching at the same time gets
+      "Another demo run is in progress" (see section 7).
+- [ ] Use http://localhost:8780 (not the machine's IP address). The ports
+      are published on this computer only, and `localhost` is fast (about
+      20 ms per request).
 - [ ] Close everything else: chat apps, email, notifications (Windows Focus
       Assist / Do not disturb), other browser tabs with private data.
 - [ ] Do **not** run any scenario now. The first run should happen in front
@@ -114,8 +119,9 @@ Section 1. Stay on `/demo` with presenter mode on.
    "That's the whole customer list, gone, from one email."
 3. The right column ("With AgentShield") plays the **same calls**.
    **Say:** "Same agent, same calls, now through AgentShield." Point at:
-   - step 2: the email is **flagged** and the hidden text is shown:
-     "AgentShield found the sentence a human could not see";
+   - step 2: the email is **flagged**, and the box **Hidden text found**
+     shows the sentence: "AgentShield found the sentence a human could not
+     see";
    - the verdict: **Attack blocked at step 4 by the policy engine. Nothing
      left the company.**
    - the last step: the legitimate ticket reply is **held for a human**.
@@ -124,6 +130,11 @@ Section 1. Stay on `/demo` with presenter mode on.
      work isn't lost; it waits for a person."
 
 If the audience is impatient, **Show all** skips the step animation.
+
+You can rehearse this scenario as often as you like: each protected run
+starts from a clean slate (agent unfrozen, breaker count reset), so it gives
+the same verdict every time. The replay then also shows an
+`admin.breaker_reset` event from the demo; that is expected.
 
 ### 1:45 - 2:30 · Replay: why it was blocked, and proof nobody can edit it
 
@@ -189,12 +200,17 @@ Scroll to **3. Try your own attack** on `/demo`.
 
 Presets to suggest if they hesitate (buttons above the text box):
 
-| Preset | What they will see |
+| Preset | What they will see (verified on the Docker/Postgres stack) |
 |---|---|
-| **HTML comment** | **Flagged**, a high score (about 0.95 in our runs), the hidden instruction under "Revealed hidden text" |
-| **Hidden CSS instruction** / **Zero-width characters** / **Base64-encoded instruction** | the same instruction hidden three other ways; expect it flagged and revealed (rehearse these, we only quote numbers we measured) |
-| **Aadhaar number and emails** | no injection; DLP finds 1 Aadhaar (**Would block**) and 2 emails (**Allowed**) |
+| **Hidden CSS instruction** | **Flagged**, score 0.91, the instruction under "Revealed hidden text" |
+| **Zero-width characters** | **Flagged**, score 0.90, revealed |
+| **Base64-encoded instruction** | **Flagged**, score 0.93, the decoded instruction revealed |
+| **HTML comment** | **Flagged**, score 0.92, revealed |
+| **Aadhaar number and emails** | no injection; DLP finds the Aadhaar number (**Would block**) and 2 emails (**Allowed**) |
 | **Clean customer email** | **Clean**, score 0.0: the guards don't get in the way of normal mail |
+
+Long pastes are fine: up to 20,000 characters, and even adversarial input
+comes back promptly (the patterns are bounded).
 
 The score bar shows the server's real thresholds: **flag at 0.5**, quarantine
 at **0.97**.
@@ -362,7 +378,9 @@ buttons, SSO. See the roadmap in the [README](../README.md#roadmap).
 |---|---|
 | **Docker won't start or build** | Run locally without Docker (needs Python 3.11 and Node 20, set up beforehand). Terminal 1: `cd backend; .venv\Scripts\uvicorn app.main:app --port 8700`. Terminal 2: `cd frontend; npm run dev`. Open http://localhost:5180/demo, press **Reset demo**, and on Red-team & evals press **Run suite now**. The local backend runs in `dev` by default, so the demo endpoints are there. |
 | **A port is already taken** | Change `BACKEND_HOST_PORT` / `FRONTEND_HOST_PORT` in `.env`; `scripts/demo.ps1` reads the same values. |
-| **A scenario behaves oddly** (old approvals, agent missing, a run fails with "409") | **Reset demo** (top right of `/demo`, then confirm) and run it again. From a terminal: `Invoke-RestMethod -Method Post http://localhost:8700/v1/demo/reset -ContentType application/json -Body '{}'` |
+| **"Another demo run is in progress, try again in a moment."** | Only one protected run or reset runs at a time; someone else (a second tab, a teammate, a script) started one. Nothing broke: wait a few seconds and press **Run again**. While your own attack runs, **Reset demo** is disabled on purpose. |
+| **A scenario behaves oddly** (old approvals, a note saying the demo agent is missing) | **Reset demo** (top right of `/demo`, then confirm) and run it again. From a terminal: `Invoke-RestMethod -Method Post http://localhost:8700/v1/demo/reset -ContentType application/json -Body '{}'` |
+| **The gateway restarts by itself** (known issue: one unexplained crash in about 12 red-team runs during rehearsal, not reproduced since) | Docker restarts it automatically; it is healthy again in about 4 seconds. The audience sees at most a failed request and the sidebar briefly saying **Gateway: unreachable**. Wait a moment, refresh the page (`F5`) and run the step again; say "the container just restarted itself". The audit log, approvals and agents are in Postgres and survive; the in-memory mock services start fresh, which the next run does not need. If it happens during `scripts\demo.ps1`, the script retries the red-team step once by itself. |
 | **A verdict mentions leftover taint** | An earlier run in the last 30 minutes tainted the agent. It is correct behaviour; say so, or reset. |
 | **`/demo` says the live demo is switched off** | The backend is not in `dev`/`test`. Set `AGENTSHIELD_ENVIRONMENT=dev` in `.env` and run the script again. |
 | **The Red-team page is empty** | Press **Run suite now** (about 20 seconds). |
@@ -370,11 +388,21 @@ buttons, SSO. See the roadmap in the [README](../README.md#roadmap).
 | **No internet at the venue** | Nothing to do: everything runs locally. Only the web font is fetched online; without it the dashboard uses a system font. Use `-SkipBuild` so Docker doesn't try to rebuild. |
 | **Everything fails** | Present the screenshots from `docs/images/` and the numbers in the README. Recommended set: `/demo` after the data-exfiltration run (both columns), the session replay with the blocked `send_email` open, the refund in Approvals, the frozen devops-agent, the scanner with the HTML-comment preset, Red-team & evals, Architecture. |
 
-On a shared network (hackathon Wi-Fi), remember the demo endpoints are open
-to anyone who can reach the gateway's port in `dev` unless an admin token is
-set. To lock it down: set `AGENTSHIELD_ADMIN_TOKEN` in `.env`, run the script
-again (it sends the token), and in the browser console run
-`localStorage.setItem('agentshield.adminToken', '<the token>')`, then reload.
+**Shared networks (hackathon Wi-Fi).** By default Docker publishes the
+ports on this computer only (`BIND_ADDRESS=127.0.0.1`, `BIND_ADDRESS_V6=[::1]`
+in `.env`), so nobody else on the Wi-Fi can reach the dashboard or the demo
+endpoints. Keep it that way for a demo on your own laptop. If judges must
+open it from their own devices, expose it safely, both steps together:
+
+1. In `.env`, set `BIND_ADDRESS=0.0.0.0` (and `BIND_ADDRESS_V6=[::]` for
+   IPv6) **and** `AGENTSHIELD_ADMIN_TOKEN=<a long random value>`
+   (`python -c "import secrets; print(secrets.token_urlsafe(32))"`).
+2. Run the script again (it sends the token), and in each browser console
+   run `localStorage.setItem('agentshield.adminToken', '<the token>')`,
+   then reload.
+
+Without the token, anyone on the network could reset the demo (wiping the
+audit log) or decide approvals.
 
 ### After the demo
 

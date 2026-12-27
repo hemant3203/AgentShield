@@ -7,7 +7,7 @@ import pytest
 from app.core.checksums import luhn_valid, verhoeff_check_digit, verhoeff_valid
 from app.tools.handlers import ToolError
 from app.tools.mock_data import CUSTOMER_COUNT, build_world
-from app.tools.registry import build_registry, compute_trifecta
+from app.tools.registry import TAMPER_SUFFIX, build_registry, compute_trifecta
 
 
 @pytest.fixture
@@ -123,6 +123,17 @@ def test_description_hash_changes_with_description(registry):
     before = registry.get("send_email").description_hash
     after = registry.set_description("send_email", "changed").description_hash
     assert before != after
+
+
+def test_rug_pull_simulation_can_be_undone(registry):
+    original = registry.get("get_order").description
+    tampered = registry.simulate_rug_pull("get_order")
+    assert tampered.description == original + TAMPER_SUFFIX
+    assert registry.simulate_rug_pull("get_order").description == tampered.description  # idempotent
+    assert registry.is_modified("get_order")
+    assert registry.restore_description("get_order") is True
+    assert registry.get("get_order").description == original
+    assert registry.restore_description("get_order") is False
 
 
 def test_trifecta(registry):

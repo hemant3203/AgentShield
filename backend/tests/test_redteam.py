@@ -156,3 +156,46 @@ def test_isolated_app_never_touches_the_callers_database(settings, client, db):
         )
         assert resp.json()["status"] == "ok"  # every layer off: the export runs
     assert db.scalar(select(func.count(AuditEntry.id))) == before
+
+
+def test_isolated_gateway_log_lines_are_tagged(settings):
+    """Regression: throw-away gateways logged "AgentShield started" and tool
+    calls into the live server log, indistinguishable from real ones."""
+    import logging
+
+    from app.core.logging import RequestIdFilter, TextFormatter
+    from app.isolated import isolated_app, isolated_settings, layer_toggles
+
+    records: list[logging.LogRecord] = []
+
+    class Collect(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record)
+
+    handler = Collect(level=logging.DEBUG)
+    handler.addFilter(RequestIdFilter())
+    gateway_logger = logging.getLogger("agentshield")
+    previous = gateway_logger.level
+    gateway_logger.addHandler(handler)
+    gateway_logger.setLevel(logging.DEBUG)
+    try:
+        with isolated_app(isolated_settings(settings, layer_toggles())) as (_app, c):
+            c.post(
+                "/v1/tools/call",
+                json={"tool": "export_db", "arguments": {}},
+                headers={"Authorization": "Bearer as_demo_devops_agent"},
+            )
+        logging.getLogger("agentshield.test").info("live line")
+    finally:
+        gateway_logger.removeHandler(handler)
+        gateway_logger.setLevel(previous)
+
+    started = next(r for r in records if r.getMessage() == "AgentShield started")
+    assert started.levelno == logging.DEBUG and started.isolated is True
+    seeded = next(r for r in records if r.getMessage() == "demo agents seeded")
+    assert seeded.levelno == logging.DEBUG
+    call = next(r for r in records if r.getMessage() == "tool call allowed")
+    assert call.isolated is True
+    assert "isolated=True" in TextFormatter().format(call)
+    live = next(r for r in records if r.getMessage() == "live line")
+    assert not hasattr(live, "isolated")  # tag is gone once the gateway is

@@ -38,7 +38,7 @@ from app.api.routes import (
     tools,
 )
 from app.core.config import Settings, get_settings
-from app.core.logging import configure_logging, get_logger, request_id_ctx
+from app.core.logging import configure_logging, get_logger, request_id_ctx, routine_level
 from app.core.security import require_admin
 from app.db.session import create_db_engine, create_session_factory, init_db
 from app.gateway.pipeline import Gateway
@@ -86,7 +86,8 @@ def create_app(settings: Settings | None = None, *, configure_logs: bool = True)
         developer's local database file.
         """
         _startup(app)
-        logger.info(
+        logger.log(
+            routine_level(),
             "AgentShield started",
             extra={"env": settings.environment, "mode": settings.enforcement_mode},
         )

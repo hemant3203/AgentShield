@@ -18,7 +18,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.clock import now_iso
-from app.core.logging import get_logger
+from app.core.logging import get_logger, routine_level
 from app.core.security import display_prefix, hash_api_key
 from app.db.models import Agent, ToolPin
 from app.db.queries import add_policy_version
@@ -95,7 +95,7 @@ def seed_demo_data(db: Session, policies_dir: Path, *, commit: bool = True) -> b
         db.commit()
     else:
         db.flush()
-    logger.info("demo agents seeded", extra={"agents": len(DEMO_AGENTS)})
+    logger.log(routine_level(), "demo agents seeded", extra={"agents": len(DEMO_AGENTS)})
     return True
 
 
@@ -121,5 +121,5 @@ def ensure_tool_pins(
     else:
         db.flush()
     if created:
-        logger.info("tool descriptions pinned", extra={"count": created})
+        logger.log(routine_level(), "tool descriptions pinned", extra={"count": created})
     return created

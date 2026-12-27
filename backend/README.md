@@ -248,6 +248,10 @@ contract) and that test updated.
   `logger.info("policy loaded", extra={"agent_id": agent.id, "version": 3})`.
   In text mode extras are printed as `key=value`; with
   `AGENTSHIELD_LOG_JSON=true` they become JSON fields.
+- Lines logged inside a throw-away gateway (`app/isolated.py`: red-team
+  runs, unprotected demo runs) carry `isolated=True` (a JSON field in JSON
+  mode), and its start-up lines drop to DEBUG via `routine_level()`. Filter
+  on it to tell a simulated "tool call allowed" from a real one.
 - Every line carries a request ID. The middleware in `app/main.py` takes
   `X-Request-ID` from the request if it matches `^[A-Za-z0-9-]{1,64}$`
   (anything else could forge log lines) or generates one, and returns it in

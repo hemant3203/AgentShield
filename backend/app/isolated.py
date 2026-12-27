@@ -11,6 +11,9 @@ differently.
 Isolation is the point: a run with every layer off sends "emails" to
 evil.com and issues refunds. That must never touch the real database, the
 real audit chain, the real mock world or global logging configuration.
+Its log lines still go to the live server's log (the loggers are shared),
+so everything logged inside :func:`isolated_app` is tagged ``isolated=True``
+and its start-up lines are logged at DEBUG.
 """
 
 from __future__ import annotations
@@ -22,6 +25,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.core.config import Settings
+from app.core.logging import isolated_ctx
 
 # Every layer toggle in Settings, in pipeline order.
 ALL_LAYERS: tuple[str, ...] = (
@@ -72,6 +76,12 @@ def isolated_app(settings: Settings) -> Iterator[tuple[FastAPI, TestClient]]:
     # this module, so a top-level import would be circular.
     from app.main import create_app
 
-    app = create_app(settings, configure_logs=False)
-    with TestClient(app) as client:
-        yield app, client
+    # The test client's portal thread and request threads copy this context,
+    # so start-up, requests and direct gateway calls are all tagged.
+    token = isolated_ctx.set(True)
+    try:
+        app = create_app(settings, configure_logs=False)
+        with TestClient(app) as client:
+            yield app, client
+    finally:
+        isolated_ctx.reset(token)

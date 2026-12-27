@@ -10,6 +10,12 @@ Every log line carries the current ``request_id`` (set by the request-ID
 middleware in ``app.main``), so all lines produced by one tool call can be
 grepped together. Anything passed in ``extra=`` is included as structured
 fields in JSON mode and appended as ``key=value`` pairs in text mode.
+
+Lines written while a throw-away gateway runs (``app.isolated``: the
+red-team runner, unprotected demo runs) carry ``isolated=True``, so a
+simulated attack's "tool call allowed" or "AgentShield started" is never
+mistaken for the live gateway's. Use :func:`routine_level` for start-up
+chatter that should drop to DEBUG inside such a gateway.
 """
 
 from __future__ import annotations
@@ -22,6 +28,8 @@ from datetime import UTC, datetime
 
 # Holds the ID of the HTTP request being processed by the current task.
 request_id_ctx: ContextVar[str] = ContextVar("request_id", default="-")
+# True while code runs inside a throw-away gateway (set by app.isolated).
+isolated_ctx: ContextVar[bool] = ContextVar("isolated_gateway", default=False)
 
 # Attributes that exist on every LogRecord; anything else came from extra=.
 _STANDARD_ATTRS = set(vars(logging.makeLogRecord({}))) | {"message", "asctime", "request_id"}
@@ -32,11 +40,19 @@ def _extra_fields(record: logging.LogRecord) -> dict[str, object]:
 
 
 class RequestIdFilter(logging.Filter):
-    """Injects the current request ID into every record."""
+    """Injects the current request ID (and the isolated-gateway tag) into every record."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         record.request_id = request_id_ctx.get()
+        if isolated_ctx.get():
+            # An extra field: "isolated": true in JSON, "isolated=True" in text.
+            record.isolated = True
         return True
+
+
+def routine_level(level: int = logging.INFO) -> int:
+    """``level``, or DEBUG inside a throw-away gateway (its start-up is noise)."""
+    return logging.DEBUG if isolated_ctx.get() else level
 
 
 class JsonFormatter(logging.Formatter):

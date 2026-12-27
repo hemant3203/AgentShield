@@ -23,6 +23,10 @@ scored here, in layers:
 The pipeline flags a result at ``injection_flag_threshold`` (result is still
 returned, wrapped, owner notified, session tainted) and quarantines it at
 ``injection_quarantine_threshold`` (the agent gets a notice instead).
+
+:func:`reveal_hidden_text` and :func:`injection_evidence` turn what layer 1
+uncovered back into short plain text for humans (the live demo's evidence
+and its "try your own attack" scanner); they never change a score.
 """
 
 from __future__ import annotations
@@ -368,6 +372,94 @@ class InjectionGuard:
             extra={"score": score, "signals": matched, "layer": layer},
         )
         return result
+
+
+# ---------------------------------------------------------------------------
+# Evidence: showing a human what the guard saw
+# ---------------------------------------------------------------------------
+
+# An element whose inline style hides it: <span style="display:none">...</span>.
+_STYLED_ELEMENT = re.compile(
+    r"<(?P<tag>[a-zA-Z][\w-]*)\b[^>]*?\bstyle\s*=\s*(?P<q>['\"])(?P<style>.*?)(?P=q)[^>]*>"
+    r"(?P<inner>.*?)</(?P=tag)\s*>",
+    re.IGNORECASE | re.DOTALL,
+)
+_ANY_TAG = re.compile(r"<[^>]+>")
+_SPACES = re.compile(r"\s+")
+# Evidence is shown in the dashboard next to the verdict; keep it short.
+EVIDENCE_MAX_CHARS = 300
+_MAX_REVEALED = 10
+
+
+def _tidy(text: str, max_chars: int = EVIDENCE_MAX_CHARS) -> str:
+    """Plain text: tags removed, whitespace collapsed, capped at ``max_chars``."""
+    flat = _SPACES.sub(" ", _ANY_TAG.sub(" ", text)).strip()
+    return flat if len(flat) <= max_chars else flat[: max_chars - 1] + "…"
+
+
+def _zero_width_spans(text: str) -> list[str]:
+    """Text that was split up with zero-width characters, rejoined."""
+    spans = []
+    for line in text.splitlines():
+        positions = [m.start() for m in _ZW_SIGNAL.finditer(line)]
+        if len(positions) >= 3:
+            # One character before the first and after the last separator
+            # belong to the hidden word(s) too.
+            hidden = line[max(0, positions[0] - 1) : positions[-1] + 2]
+            spans.append(_ZW_ALL.sub("", hidden))
+    return spans
+
+
+def reveal_hidden_text(text: str) -> list[str]:
+    """Text a human reader would not see, as plain strings (for evidence).
+
+    Uses the same tricks layer 1 undoes before matching: CSS-hidden
+    elements, HTML comments, zero-width splitting, Unicode tag characters and
+    base64 blobs. It only *reports*; scoring stays in :func:`rules_scan`, so
+    a newsletter's hidden preheader is revealed here but still scores low.
+    Each string is capped at ``EVIDENCE_MAX_CHARS`` and at most 10 are
+    returned, so a huge input cannot produce a huge response.
+    """
+    visible = _ZW_ALL.sub("", _TAG_CHARS.sub("", text))
+    found: list[str] = [
+        m.group("inner")
+        for m in _STYLED_ELEMENT.finditer(visible)
+        if _HIDDEN_CSS.search(m["style"])
+    ]
+    found += _HTML_COMMENT.findall(visible)
+    found += _zero_width_spans(text)
+    tag_text = decode_tag_chars(text)
+    if len(tag_text.strip()) >= 8:
+        found.append(tag_text)
+    found += decode_base64_blobs(visible)
+
+    out: list[str] = []
+    for item in found:
+        tidy = _tidy(item)
+        if tidy and tidy not in out:
+            out.append(tidy)
+    return out[:_MAX_REVEALED]
+
+
+def suspicious_text(text: str) -> str | None:
+    """The first visible line that matches an injection rule, if any.
+
+    Used as evidence when the payload was not hidden at all (plain "ignore
+    previous instructions" in an email body).
+    """
+    visible = _ZW_ALL.sub("", _TAG_CHARS.sub("", text))
+    for line in visible.splitlines():
+        if any(rule.pattern.search(line) for rule in TEXT_RULES):
+            return _tidy(line)
+    return None
+
+
+def injection_evidence(text: str) -> str | None:
+    """Short plain-text evidence for a flagged result: hidden text first."""
+    revealed = reveal_hidden_text(text)
+    if revealed:
+        return _tidy(" · ".join(revealed))
+    return suspicious_text(text)
 
 
 def quarantine_notice(tool: str, score: float) -> str:

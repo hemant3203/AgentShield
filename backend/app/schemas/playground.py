@@ -10,7 +10,15 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from app.schemas.common import AgentStatus, Capability, Layer, StepStatus, Tier
+from app.schemas.common import (
+    AgentStatus,
+    Capability,
+    Decision,
+    Layer,
+    Owasp,
+    StepStatus,
+    Tier,
+)
 from app.schemas.tools import SESSION_ID_PATTERN, ToolCallResponse
 from app.tools.registry import ParamType
 
@@ -64,6 +72,31 @@ class CatalogResponse(BaseModel):
     tools: list[PlaygroundToolOut]
     layers: list[LayerOut]
     checkpoints: list[CheckpointOut]
+
+
+# ---- GET /v1/playground/presets ---------------------------------------------------
+
+
+class PresetCallOut(BaseModel):
+    agent_id: str
+    tool: str
+    arguments: dict[str, Any]
+    note: str
+    # The decision this call gets with all layers on (verified by the tests),
+    # so the UI can compare exactly instead of parsing ``expected``.
+    expected_decision: Decision
+
+
+class PresetOut(BaseModel):
+    id: str
+    title: str
+    category: str
+    owasp: Owasp | None
+    # One honest sentence about the real-world pattern (no invented statistics).
+    real_world: str
+    # The outcome with all layers on, in words.
+    expected: str
+    calls: list[PresetCallOut]
 
 
 # ---- Explanations (part of POST /v1/playground/call) ----------------------------

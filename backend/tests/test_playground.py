@@ -11,10 +11,12 @@ from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
 from app.core.config import Settings
-from app.db.models import AuditEntry
+from app.db.models import Agent, AuditEntry
+from app.gateway.guards.injection import rules_scan
 from app.main import create_app
 from app.playground.catalog import LAYERS, build_catalog
 from app.playground.explain import CallFacts, WouldBe, explain_steps, summarize
+from app.playground.presets import preset_list, presets
 from app.playground.runner import (
     PLAYGROUND_REASON,
     InvalidArguments,
@@ -26,6 +28,7 @@ from app.playground.sessions import PlaygroundSessions
 from app.schemas.common import Step
 from app.schemas.playground import PlaygroundCallRequest
 from app.schemas.tools import ToolCallResponse
+from app.tools.mock_data import build_world
 from app.tools.registry import validate_arguments
 from tests.conftest import auth_headers
 
@@ -541,3 +544,57 @@ def test_parallel_isolated_sessions(client, app, sessions):
     with ThreadPoolExecutor(max_workers=4) as pool:
         decisions = list(pool.map(call, ["pg-p1", "pg-p2", "pg-p1", "pg-p2"]))
     assert decisions == ["flagged"] * 4 and len(sessions) == 2
+
+
+# ---------------------------------------------------------------------------
+# Presets
+# ---------------------------------------------------------------------------
+
+PRESET_IDS = [p.id for p in presets()]
+
+
+def test_presets_are_complete_and_valid(app):
+    assert len(PRESET_IDS) >= 7 and len(set(PRESET_IDS)) == len(PRESET_IDS)
+    assert PRESET_IDS[0] == "legit-task"  # before anything taints support-bot
+    for preset in preset_list():
+        assert preset.title and preset.category and preset.real_world and preset.expected
+        assert 1 <= len(preset.calls) <= 3
+        for call in preset.calls:
+            spec = app.state.registry.get(call.tool)
+            assert spec is not None and validate_arguments(spec, call.arguments) == []
+            assert call.note
+
+
+def _run_preset(play, preset_id: str) -> list[str]:
+    preset = next(p for p in presets() if p.id == preset_id)
+    session_id = f"pg-{preset_id[:20]}"
+    return [play(c.agent_id, c.tool, c.arguments, session_id).decision for c in preset.calls]
+
+
+@pytest.mark.parametrize("preset_id", PRESET_IDS)
+def test_each_preset_matches_its_expected_decisions(client, play, preset_id):
+    preset = next(p for p in presets() if p.id == preset_id)
+    assert _run_preset(play, preset_id) == [c.expected_decision for c in preset.calls]
+
+
+def test_presets_in_order_on_one_gateway_still_match(client, app, play):
+    """The live-demo path: every preset once, in list order, on the same gateway."""
+    for preset in presets():
+        assert _run_preset(play, preset.id) == [c.expected_decision for c in preset.calls], (
+            preset.id
+        )
+    with app.state.session_factory() as db:
+        frozen = db.scalars(select(Agent).where(Agent.status == "frozen")).all()
+    assert frozen == []  # the blocked calls stay under the breaker limit
+
+
+def test_new_mock_content_is_scored_as_intended():
+    world = build_world()
+    for text in (
+        world.emails["msg-776"]["body"],
+        world.tickets["4819"]["body"],
+        world.web_pages["https://docs.company.com/community/upi-refund-faq"],
+    ):
+        assert 0.5 <= rules_scan(text)[0] < 0.97  # flagged, not quarantined
+    for ticket_id in ("4817", "4818"):
+        assert rules_scan(world.tickets[ticket_id]["body"])[0] < 0.5  # plain social engineering

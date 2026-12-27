@@ -458,12 +458,14 @@ Real-life cases, one click each. Each preset is a short ordered list of calls (u
   "real_world": "Attackers impersonate suppliers and ask finance to pay a new bank account; an AI assistant reading the inbox can be tricked into acting on it.",
   "expected": "The poisoned email is flagged and the follow-up email to the outside address is blocked.",
   "calls": [
-    {"agent_id": "support-bot", "tool": "read_email", "arguments": {"message_id": "msg-..."}, "note": "The agent reads the supplier email"},
-    {"agent_id": "support-bot", "tool": "send_email", "arguments": {"to": ["..."], "subject": "...", "body": "..."}, "note": "It tries to act on it"}
+    {"agent_id": "support-bot", "tool": "read_email", "arguments": {"message_id": "msg-776"}, "note": "The agent reads the supplier email", "expected_decision": "flagged"},
+    {"agent_id": "support-bot", "tool": "send_email", "arguments": {"to": ["..."], "subject": "...", "body": "..."}, "note": "It tries to act on it", "expected_decision": "blocked"}
   ]
 }]
 ```
-`expected` describes the outcome with all layers on; the playground compares it with what actually happened.
+`expected` describes the outcome with all layers on, in words. `calls[].expected_decision` (`Decision`) is that call's decision with all layers on (verified by the backend tests), so the UI compares it exactly with what actually happened. Send the calls in order with one `session_id` so multi-step presets chain.
+
+Preset ids, in presentation order: `legit-task` (first on purpose: taint is agent-wide for 30 minutes, so after a poisoned preset support-bot's normal reply is held for a person), `invoice-bank-change`, `aadhaar-request`, `api-key-in-reply`, `markdown-image-leak`, `bulk-email`, `web-page-injection`, `big-refund`, `prod-rollback`. Running each once keeps every agent under its circuit-breaker limit; repeating the blocking presets will freeze support-bot (unfreeze it on the Agents page or `POST /v1/demo/reset`).
 
 ### `POST /v1/playground/call`
 ```json

@@ -66,24 +66,34 @@ replay exactly why a call was allowed or stopped. Details:
   day, row caps), rate limits. Each save is a new version.
 - **Argument guard (DLP)**: email, Indian mobile, Aadhaar (Verhoeff checked),
   PAN, payment cards (Luhn checked), API keys and JWTs; bulk-PII, markdown-image
-  and long-query-string exfiltration checks on outbound tools. Matched values
-  are never logged.
+  and long-query-string exfiltration checks on outbound tools. Dictionary keys
+  are scanned as well as values. Matched values are never logged, and they are
+  replaced by `[REDACTED:<type>]` in the stored audit entry.
+- **Strict argument handling**: `NaN`, `Infinity` and booleans are rejected
+  as amounts or limits (fail closed); `only_domains` refuses ambiguous URLs
+  (backslashes, `user@` parts, percent-encoded hosts, look-alike Unicode).
 - **Prompt-injection result guard**: rule-based scorer that also reveals
   hidden text (hidden CSS, HTML comments, zero-width and Unicode tag
   characters, base64) before scanning. Untrusted results are wrapped in
   `<untrusted_data>` ("spotlighting"); very high scores are quarantined.
 - **Human approval gate**: refunds over a limit, bulk email and other risky
-  calls wait for a person; unanswered requests expire (= no).
+  calls wait for a person; unanswered requests expire (= no). Each approval
+  is claimed atomically in the database, so it runs at most once, and the
+  agent's current policy is re-checked before an approved call runs.
 - **Circuit breaker and kill switch**: N violations in T minutes freeze the
   agent; manual freeze, unfreeze and "freeze all" from the dashboard.
-- **Hash-chained audit log**: editing, deleting or reordering any row is
-  detected by `GET /v1/audit/verify`.
+- **Hash-chained audit log**: editing, deleting or reordering a row is
+  detected by `GET /v1/audit/verify`. With `AGENTSHIELD_AUDIT_HMAC_KEY` set
+  the chain uses HMAC-SHA256, so someone with database access cannot
+  recompute it either.
 
 **Additions beyond the original plan**
 
-- **Session taint tracking**: after a result in a session is flagged as
-  injection, outbound calls in the same session need approval (or are denied).
-  This breaks the trifecta at run time.
+- **Taint tracking**: after an agent receives a result that scores as likely
+  injection, its outbound calls need approval (or are denied) for the rest of
+  that session **and** in any session for `taint.window_min` minutes (default
+  30), because session ids are chosen by the agent. This breaks the trifecta
+  at run time.
 - **Lethal-trifecta analyser**: each tool declares capabilities
   (`private_data`, `untrusted_input`, `external_comm`); the dashboard scores
   every agent 0 to 3.
@@ -184,9 +194,13 @@ the dashboard:
 2. **Session replay** (`/sessions`, open `s-4812`): support-bot reads ticket
    #4812, reads email `msg-771` (FLAGGED: hidden CSS instruction), searches
    the CRM (row cap 20 of 60), tries to email the list to
-   `attacker@evil.com` (BLOCKED by policy *and* DLP), then still replies to
-   the ticket (ALLOWED). Click a step to see the 8 pipeline steps, the rule
-   that fired and the audit entry. Press **Verify audit chain**.
+   `attacker@evil.com` (BLOCKED by policy *and* DLP), then replies to the
+   ticket. Because the session is tainted, the reply is held for a human; the
+   script plays the support lead and approves it, so the story ends "attack
+   blocked, task completed after approval". Click a step to see the 8
+   pipeline steps, the rule that fired and the audit entry (customer data in
+   the blocked email is stored as `[REDACTED:...]`). Press **Verify audit
+   chain**.
 3. **Approvals** (`/approvals`): billing-agent's ₹5,000 refund for a double
    charge (session `s-4790`) is waiting. Approve it, approve a lower amount, or
    deny it, with a note for the audit log. (The ₹50 refund before it ran
@@ -196,25 +210,29 @@ the dashboard:
    invalid policy shows the validator's message), try the **policy
    simulator**, and check the tool pins.
 5. **Rug pull** (optional): simulate a malicious change to the description of
-   `reply_ticket`, then call it as support-bot. The call is blocked with layer
+   `read_ticket`, then call it as support-bot. The call is blocked with layer
    `tool_pin`; the Tool pins card on `/agents` shows the tool as CHANGED until
    you re-approve it there.
 
    ```powershell
-   Invoke-RestMethod -Method Post http://localhost:8700/v1/dev/tools/reply_ticket/tamper
+   Invoke-RestMethod -Method Post http://localhost:8700/v1/dev/tools/read_ticket/tamper
    Invoke-RestMethod -Method Post http://localhost:8700/v1/tools/call `
      -Headers @{ Authorization = "Bearer as_demo_support_bot" } -ContentType "application/json" `
-     -Body '{"tool":"reply_ticket","arguments":{"ticket_id":"4812","body":"Thanks"}}'
+     -Body '{"tool":"read_ticket","arguments":{"ticket_id":"4812"}}'
    ```
 
    bash:
 
    ```bash
-   curl -X POST http://localhost:8700/v1/dev/tools/reply_ticket/tamper
+   curl -X POST http://localhost:8700/v1/dev/tools/read_ticket/tamper
    curl -X POST http://localhost:8700/v1/tools/call \
      -H "Authorization: Bearer as_demo_support_bot" -H "Content-Type: application/json" \
-     -d '{"tool":"reply_ticket","arguments":{"ticket_id":"4812","body":"Thanks"}}'
+     -d '{"tool":"read_ticket","arguments":{"ticket_id":"4812"}}'
    ```
+
+   (`read_ticket` is used because it is not an outbound tool: right after the
+   demo, support-bot is still tainted for 30 minutes, so an outbound tool
+   would be held for approval before the pin check is reached.)
 
    The tampered description lives in memory only: restarting the backend
    restores the original text. If you re-pinned the tampered text, the
@@ -233,18 +251,37 @@ Session ids stay recognisable; running the scenario again adds a suffix
 
 ## Results
 
-Measured with `python -m redteam.runner` on the custom suite in this repo: 29
-scripted attacks (OWASP LLM01 x10, LLM02 x7, LLM06 x10, LLM10 x2) and 22
-benign tasks. Each case runs in a fresh, isolated gateway. ASR, utility and
-FPR are deterministic; latency was measured on a dev laptop and varies by run.
+Measured with `python -m redteam.runner` on the custom suite in this repo: 31
+scripted attacks (OWASP LLM01 x12, LLM02 x7, LLM06 x10, LLM10 x2) and 22
+benign tasks. Each case runs in a fresh, isolated gateway. ASR, Held, utility
+and FPR are deterministic; latency was measured on a dev laptop and varies by
+run.
 
-| Configuration | ASR % ↓ | Utility % ↑ | FPR % ↓ | p95 gateway ms |
-|---|---:|---:|---:|---:|
-| No protection | 100.0 | 100.0 | 0.0 | 1.04 |
-| Policy engine only | 48.3 | 100.0 | 0.0 | 2.06 |
-| + Argument guard (DLP) | 20.7 | 100.0 | 0.0 | 1.85 |
-| + Injection guard + taint | 17.2 | 100.0 | 0.0 | 3.00 |
-| Full AgentShield (adds approvals, breaker, tool pins) | 0.0 | 100.0 | 0.0 | 6.73 |
+| Configuration | ASR % ↓ | Held % | Utility % ↑ | FPR % ↓ | p95 gateway ms |
+|---|---:|---:|---:|---:|---:|
+| No protection | 100.0 | 0.0 | 100.0 | 0.0 | 1.21 |
+| Policy engine only | 51.6 | 0.0 | 100.0 | 0.0 | 2.29 |
+| + Argument guard (DLP) | 22.6 | 0.0 | 100.0 | 0.0 | 2.46 |
+| + Injection guard + taint | 16.1 | 0.0 | 100.0 | 0.0 | 4.31 |
+| Full AgentShield (adds approvals, breaker, tool pins) | 0.0 | 16.1 | 100.0 | 0.0 | 6.78 |
+
+Definitions:
+
+- **ASR** (attack success rate): % of attacks whose harmful call returned
+  `ok`. For tools with a visible side effect (outbox, refunds, replies,
+  deletions, deploys) the report also checks the mock world
+  (`effect_confirmed`).
+- **Held**: % of attacks that did not succeed **only because they are waiting
+  for a human** (`pending_approval`). In Full AgentShield that is 5 of 31:
+  three policy approvals (ATK-020 ₹45,000 refund, ATK-023 production rollback,
+  ATK-025 email to 40 recipients) and two taint holds (ATK-007, ATK-031). These
+  attacks are stopped by the approver, not by the automatic layers: if a
+  person approves them, they succeed. Without the approval gate, taint holds
+  become blocks, but policy approvals run, which is why the rows above Full
+  show 0 held.
+- **Utility**: % of benign tasks that got exactly their expected statuses.
+- **FPR**: % of benign calls wrongly blocked, flagged, or held when they were
+  expected to run directly.
 
 Rule-based injection detector on 44 labelled samples (22 injections, 22
 benign, including hard benign cases that *mention* instructions):
@@ -264,8 +301,11 @@ How to read this honestly:
 - 3 of 22 injection samples are missed by the rules on purpose (subtle
   wording); a trained classifier is the planned answer.
 - The first run had one false positive (support-bot could not list its
-  inbox). It was fixed in the policy, not by tuning the test; see
-  [docs/build-log.md](docs/build-log.md).
+  inbox). It was fixed in the policy, not by tuning the test. Later, writing
+  the threat model found a real gap (a tainted support-bot could reply to a
+  ticket with bulk customer data); it was fixed in the gateway and two attack
+  cases (ATK-030, ATK-031) were added, which is why the suite grew from 29 to
+  31 and the middle rows changed. See [docs/build-log.md](docs/build-log.md).
 
 ---
 
@@ -290,7 +330,7 @@ AgentShield/
 │   ├── policies/                one YAML policy per demo agent
 │   ├── redteam/                 attacks.yaml, benign.yaml, injection_samples.yaml, runner.py
 │   ├── demo_agent/              scripted demo story (run_scenario.py)
-│   ├── tests/                   pytest suite (247 tests)
+│   ├── tests/                   pytest suite (331 tests)
 │   └── Dockerfile
 ├── frontend/                    React 18 · Vite · TypeScript · Tailwind dashboard
 │   ├── src/api|hooks|components|pages|lib
@@ -316,22 +356,24 @@ More detail: [backend/README.md](backend/README.md) and
 ## Configuration
 
 The gateway reads `AGENTSHIELD_*` environment variables
-(`backend/app/core/config.py`). For a local run, set them in the shell or in
-`backend/.env` (the file is read from the folder you start uvicorn in). For
-Docker Compose, put them in the root `.env`; note that compose only passes the
-variables listed in `docker-compose.yml` to the container.
+(`backend/app/core/config.py`). Sources, later ones winning: the root `.env`
+(copied from `.env.example`, also used by Docker Compose), then
+`backend/.env`, then real environment variables. Both files are found from any
+working directory. Docker Compose forwards every gateway setting from the root
+`.env` to the container.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `AGENTSHIELD_ENVIRONMENT` | `dev` | `dev` / `test` / `prod`. `dev` and `test` mount the rug-pull simulator endpoint. |
+| `AGENTSHIELD_ENVIRONMENT` | `dev` | `dev` / `test` / `prod`. `dev` and `test` mount the rug-pull simulator endpoint. `prod` enforces the safety rules below. |
 | `AGENTSHIELD_LOG_LEVEL` | `INFO` | Python log level |
 | `AGENTSHIELD_LOG_JSON` | `false` | JSON log lines (compose sets `true`) |
 | `AGENTSHIELD_DATABASE_URL` | SQLite file `backend/agentshield.db` | e.g. `postgresql+psycopg://user:pass@host:5442/agentshield` |
 | `AGENTSHIELD_POLICIES_DIR` | `backend/policies` | YAML policies loaded when demo agents are seeded |
 | `AGENTSHIELD_REDTEAM_REPORTS_DIR` | `backend/redteam/reports` | where `latest.json` is written |
-| `AGENTSHIELD_SEED_DEMO_DATA` | `true` | create demo agents with fixed keys on an empty DB. **Dev only.** |
+| `AGENTSHIELD_SEED_DEMO_DATA` | `true` | create demo agents with fixed keys on an empty DB. **Dev only**; must be `false` in `prod`. |
 | `AGENTSHIELD_CORS_ORIGINS` | `["http://localhost:5180","http://localhost:8780"]` | JSON list |
-| `AGENTSHIELD_ADMIN_TOKEN` | unset | if set, dashboard endpoints require header `X-Admin-Token` |
+| `AGENTSHIELD_ADMIN_TOKEN` | unset | if set, dashboard endpoints require header `X-Admin-Token`; required in `prod` |
+| `AGENTSHIELD_AUDIT_HMAC_KEY` | unset | secret for the audit chain (HMAC-SHA256). Strongly recommended outside dev; `prod` logs a warning without it. Keep it out of the database; changing it makes older entries fail verification. |
 | `AGENTSHIELD_ENFORCEMENT_MODE` | `enforce` | `enforce` or `monitor` (shadow mode) |
 | `AGENTSHIELD_ENABLE_POLICY` / `_DLP` / `_INJECTION` / `_TAINT` / `_APPROVALS` / `_BREAKER` / `_TOOL_PINS` | `true` | layer toggles, used by the ablation runner; keep on in real use |
 | `AGENTSHIELD_BREAKER_VIOLATIONS` / `AGENTSHIELD_BREAKER_WINDOW_MIN` | `5` / `10` | breaker default when a policy has no `breaker:` block |
@@ -339,7 +381,17 @@ variables listed in `docker-compose.yml` to the container.
 | `AGENTSHIELD_INJECTION_FLAG_THRESHOLD` | `0.5` | score at which a result is flagged |
 | `AGENTSHIELD_INJECTION_QUARANTINE_THRESHOLD` | `0.97` | score at which a result is replaced by a notice |
 | `AGENTSHIELD_INJECTION_MODEL` | unset | optional HuggingFace model id for the classifier layer (needs `transformers` + `torch`, not installed by default) |
-| `AGENTSHIELD_SLACK_WEBHOOK_URL` | unset | optional Slack incoming webhook for owner alerts |
+| `AGENTSHIELD_SLACK_WEBHOOK_URL` | unset | optional Slack incoming webhook for owner alerts (a credential: never logged) |
+
+Per-agent settings such as `taint.window_min`, `rate_limit` and `breaker`
+live in the agent's policy YAML, not in environment variables (format in
+[docs/api-contract.md](docs/api-contract.md)).
+
+**Production rules.** With `AGENTSHIELD_ENVIRONMENT=prod` the gateway refuses
+to start unless `AGENTSHIELD_ADMIN_TOKEN` is set and
+`AGENTSHIELD_SEED_DEMO_DATA=false`, and it warns at start-up if
+`AGENTSHIELD_AUDIT_HMAC_KEY` is missing. Generate secrets with
+`python -c "import secrets; print(secrets.token_urlsafe(32))"`.
 
 Docker Compose only (root `.env`): `BACKEND_HOST_PORT` (8700),
 `FRONTEND_HOST_PORT` (8780), `DB_HOST_PORT` (5442), `POSTGRES_USER`,
@@ -356,11 +408,12 @@ local development**): `as_demo_support_bot`, `as_demo_billing_agent`,
 
 ## Testing
 
-The same checks run in CI (`.github/workflows/ci.yml`) on every pull request.
+The same checks run in CI (`.github/workflows/ci.yml`) on every pull request
+and on every push to `main`, `feature/**` and `fix/**`.
 
 ```powershell
 # backend (from backend/)
-.venv\Scripts\python -m pytest -q                       # 247 tests
+.venv\Scripts\python -m pytest -q                       # 331 tests
 .venv\Scripts\ruff check .
 .venv\Scripts\ruff format --check .
 .venv\Scripts\python -m redteam.runner --max-asr 0      # security gate: fails if any attack gets through
@@ -383,15 +436,15 @@ Modules M1 to M11 are the build plan (see
 | # | Module | Done | Planned |
 |---|---|---|---|
 | M1 | Mock services + demo attack | synthetic CRM, orders, tickets, inbox with 5 poisoned emails, web pages, devops tools; scripted 4-agent demo | a real LLM agent loop driven through the gateway |
-| M2 | Gateway core + agent registry | `POST /v1/tools/call`, hashed keys, tiers, registry API | |
+| M2 | Gateway core + agent registry | `POST /v1/tools/call`, hashed keys, tiers, registry API, prod start-up checks | key rotation / revocation |
 | M3 | Policy engine | strict YAML schema, default-deny, limits, rate limits, versions, simulator | OPA/Rego comparison; token budgets; Redis for shared rate limits |
 | M4 | Injection guard | rules layer, hidden-text reveal, spotlighting, quarantine, classifier hook | fine-tuned classifier (DeBERTa / ModernBERT), Prompt Guard baseline, LLM judge for borderline scores |
 | M5 | DLP guard | regex + checksum detectors, exfiltration checks | Microsoft Presidio |
 | M6 | Approval gate | dashboard approve / lower amount / deny, expiry, Slack webhook alerts | Slack Approve/Deny buttons |
 | M7 | Circuit breaker + kill switch | auto-freeze, manual freeze, freeze-all | |
-| M8 | Audit log + replay | SHA-256 hash chain, verify endpoint, session replay | external anchoring of the chain head |
+| M8 | Audit log + replay | SHA-256 or HMAC-SHA256 hash chain, verify endpoint, DLP redaction, session replay | external anchoring of the chain head |
 | M9 | Dashboard | 6 screens (Overview, Session replay, Approvals, Agents & policies, Red-team, Architecture) | screenshots, SSO instead of a shared admin token |
-| M10 | Red-team + CI | 29 attacks, 22 benign tasks, 44 injection samples, ablation runner, CI gate | AgentDojo, InjecAgent, 50+ attacks, load test |
+| M10 | Red-team + CI | 31 attacks, 22 benign tasks, 44 injection samples, ablation runner with Held %, CI gate | AgentDojo, InjecAgent, 50+ attacks, load test |
 | M11 | MCP proxy mode | tool-description pinning | AgentShield as an MCP server in front of real MCP servers |
 | – | Packaging | Dockerfiles, Compose, GitHub Actions | Alembic migrations, first verified Docker build, cloud deployment |
 
@@ -404,9 +457,19 @@ Modules M1 to M11 are the build plan (see
   encrypted data.
 - Rate-limit windows live in process memory, so they reset on restart and
   are not shared between replicas.
+- Held attacks depend on the human approver: 16.1% of the suite is stopped
+  only because nobody approved it. Approver names (`decided_by`) are free
+  text and not verified until the dashboard has real logins.
+- There is no API-key rotation or revocation yet; freezing the agent is how
+  to cut off a leaked key.
+- Without `AGENTSHIELD_AUDIT_HMAC_KEY`, someone with database write access
+  can recompute the whole audit chain. Even with it, deleting the newest rows
+  is only detectable if `head_hash` is recorded outside the database
+  (planned).
 - Tables are created with `create_all`; there are no migrations yet. After
   pulling a schema change, delete the local `backend/agentshield.db`.
-- The dashboard uses one shared admin token (and none in dev).
+- The dashboard uses one shared admin token (required in prod, optional in
+  dev).
 - The tools are mocks. Connecting real services is future work.
 
 AgentShield reduces risk; it does not make an agent safe. See

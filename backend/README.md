@@ -23,17 +23,19 @@ bash: use `.venv/bin/...` instead of `.venv\Scripts\...`.
 - Health: http://localhost:8700/v1/health
 - Database: SQLite file `backend/agentshield.db`, created on first start, with
   four demo agents, their policies and tool pins seeded.
-- Settings: `AGENTSHIELD_*` environment variables or `backend/.env`; the full
-  table is in the [root README](../README.md#configuration).
+- Settings: `AGENTSHIELD_*` environment variables, read from the root `.env`,
+  then `backend/.env` (wins), then the real environment (wins over both); the
+  full table and the prod rules are in the
+  [root README](../README.md#configuration).
 
 Other entry points (run from `backend/`):
 
 | Command | What it does |
 |---|---|
 | `.venv\Scripts\python -m demo_agent.run_scenario --base-url http://localhost:8700` | plays the 4-agent demo story against a running gateway |
-| `.venv\Scripts\python -m redteam.runner` | runs the ablation (5 layer configurations), prints the table, writes `redteam/reports/latest.json` |
+| `.venv\Scripts\python -m redteam.runner` | runs the ablation (5 layer configurations), prints ASR / Held / utility / FPR / p95 per configuration, writes `redteam/reports/latest.json` |
 | `.venv\Scripts\python -m redteam.runner --max-asr 0` | same, exits 1 if Full AgentShield lets any attack through (CI gate) |
-| `.venv\Scripts\python -m pytest -q` | 247 tests, each on its own throw-away database |
+| `.venv\Scripts\python -m pytest -q` | 331 tests, each on its own throw-away database |
 | `.venv\Scripts\ruff check .` and `.venv\Scripts\ruff format --check .` | lint and format check (CI runs both) |
 
 ## Folder layout
@@ -48,6 +50,7 @@ backend/
 │   │   ├── logging.py     get_logger, request-ID filter, text/JSON formatters
 │   │   ├── security.py    API key generation/hashing, admin token check
 │   │   ├── clock.py       fixed-width ISO-8601 UTC timestamps
+│   │   ├── stats.py       p95 helper shared by the stats endpoint and the runner
 │   │   └── checksums.py   Verhoeff (Aadhaar) and Luhn (cards)
 │   ├── db/
 │   │   ├── models.py      Agent, PolicyVersion, AuditEntry, Approval, ToolPin
@@ -85,14 +88,18 @@ the call's `decision` and `layer` come from the **first** layer that failed.
 | Step | What happens | Code |
 |---|---|---|
 | 1 Authenticate | `Authorization: Bearer as_...` → sha256 lookup → `Agent`; 401 otherwise | `gateway/auth.py` (`get_current_agent`), `core/security.py` |
-| 2 Circuit breaker | frozen agent → blocked (always, even in monitor mode); otherwise shows `closed (n/limit)` | `gateway/breaker.py` |
-| 3 Policy engine | deny list → default deny → rate limit → per-tool limits → `require_approval`; may transform arguments (row caps) | `gateway/policy.py` (`evaluate_policy` is pure), `schemas/policy.py` |
-| 4 Argument guard | DLP over every string/number argument; runs even if step 3 denied, so the replay shows every reason | `gateway/guards/dlp.py` |
-| (taint) | if an earlier result in this session was flagged, outbound (`external_comm`) calls follow `taint.on_flagged_result` | `gateway/taint.py` |
-| 5 Approval gate | `approve` from policy or taint → `Approval` row, response `pending_approval` | `gateway/approvals.py` |
-| 6 Execute | tool-description pin checked first (`gateway/pins.py`), then the handler runs | `tools/registry.py`, `tools/handlers.py` |
-| 7 Result guard | `untrusted_output` tools: injection score, flag or quarantine, then wrap in `<untrusted_data>` | `gateway/guards/injection.py`, `gateway/spotlight.py` |
-| 8 Audit | append a hash-chained `AuditEntry`, log one summary line | `gateway/audit.py` (`append_entry`) |
+| 2 Circuit breaker | frozen agent → blocked (always, even in monitor mode; steps 3-5 shown as skip); otherwise shows `closed (n/limit)` | `_breaker_step`, `gateway/breaker.py` |
+| 3 Policy engine | deny list → default deny → rate limit → per-tool limits → `require_approval`; may transform arguments (row caps). `NaN`/`Infinity`/booleans as numbers and ambiguous URLs fail closed | `_policy_step`, `gateway/policy.py` (`evaluate_policy` is pure), `schemas/policy.py` |
+| 4 Argument guard | DLP over every string/number argument **and dictionary key**; runs even if step 3 denied, so the replay shows every reason | `_dlp_step`, `gateway/guards/dlp.py` |
+| (taint) | if this agent received a result scoring ≥ the flag threshold earlier in this session, or in any session within `taint.window_min` (default 30), outbound (`external_comm`) calls follow `taint.on_flagged_result`. Not evaluated by the simulator | `_taint_check`, `gateway/taint.py` |
+| 5 Approval gate | `approve` from policy or taint → `Approval` row, response `pending_approval` | `_approval_step`, `_hold_for_approval`, `gateway/approvals.py` |
+| 6 Execute | tool-description pin checked first (`gateway/pins.py`), then the handler runs | `_execute`, `tools/registry.py`, `tools/handlers.py` |
+| 7 Result guard | `untrusted_output` tools: injection score, flag or quarantine, then wrap in `<untrusted_data>` | `_result_guard`, `gateway/guards/injection.py`, `gateway/spotlight.py` |
+| 8 Audit | append a hash-chained `AuditEntry` (arguments stored with DLP findings redacted), log one summary line | `_record`, `gateway/audit.py` (`append_entry`) |
+
+The `_name` helpers are methods of `Gateway` in `gateway/pipeline.py`;
+`_pre_execution()` calls the step-2-to-5 helpers in order, so it reads like the
+pipeline itself.
 
 After a blocked call the breaker counts violations and may freeze the agent
 (`trip_if_needed`). Owner alerts (flagged injection, approval needed, agent
@@ -105,8 +112,14 @@ Two shared code paths are worth knowing:
   uses the same function with `dry_run=True`, so the simulator cannot disagree
   with real enforcement (it does not consume the rate limit and does not run
   steps 6 to 8).
-- `Gateway.execute_approved()` runs steps 6 to 8 when a human approves a held
-  call; steps 2 to 4 were already evaluated at request time.
+- `Gateway.execute_approved()` runs steps 6 to 8 (the same `_execute`,
+  `_result_guard` and `_record` helpers) when a human approves a held call.
+  Before that, `approvals.approve()` claims the approval with a conditional
+  `UPDATE ... WHERE status = 'pending'` (so it runs at most once, even with
+  two approvers or two gateway processes) and re-checks that the agent's
+  *current* policy still grants the tool (otherwise it is closed as denied
+  and the approver gets 409). A poisoned result inside an approved call still
+  taints the agent.
 
 Modes and toggles: `AGENTSHIELD_ENFORCEMENT_MODE=monitor` turns would-be
 blocks into `warn` steps with reasons prefixed `[monitor] would block: `.
@@ -131,6 +144,9 @@ red-team runner should do that.
    the description of an existing tool, the gateway blocks it with layer
    `tool_pin` until someone re-pins it (`POST /v1/tools/{name}/pin` or the
    Tool pins card). That is the rug-pull protection working, not a bug.
+   Changing only the capabilities does not change the pin (only the
+   description is hashed); `da9148c` relied on that to make `reply_ticket`
+   outbound without invalidating existing pins.
 4. **Policy**: add the tool to `allow_tools` (or `require_approval`) of the
    agents that need it, plus any `limits`. Everything else denies it by
    default.
@@ -203,8 +219,9 @@ contract) and that test updated.
   In text mode extras are printed as `key=value`; with
   `AGENTSHIELD_LOG_JSON=true` they become JSON fields.
 - Every line carries a request ID. The middleware in `app/main.py` takes
-  `X-Request-ID` from the request or generates one and returns it in the
-  response header, so all lines of one tool call can be grepped together.
+  `X-Request-ID` from the request if it matches `^[A-Za-z0-9-]{1,64}$`
+  (anything else could forge log lines) or generates one, and returns it in
+  the response header, so all lines of one tool call can be grepped together.
 - Levels: `debug` for per-call internals, `info` for normal outcomes,
   `warning` for blocks, freezes, flagged injections and rejected logins,
   `error` for failures we cannot handle.
@@ -212,6 +229,13 @@ contract) and that test updated.
   logs "2 emails, 1 aadhaar", not the values), API keys only by their 7-char
   display prefix, and argument *names* rather than argument values. There is a
   test for the DLP case.
+- **Never log credentials in URLs.** The Slack webhook URL is the secret
+  itself: `configure_logging` keeps the `httpx`/`httpcore` loggers at WARNING,
+  and the notifier logs only the exception type or HTTP status of a failed
+  post. Apply the same rule to any new outbound integration.
+- The audit log is not a log file but follows the same rule: `append_entry`
+  stores arguments with every DLP-detected value replaced by
+  `[REDACTED:<type>]` (recipients kept as evidence of where data was going).
 - Logging must never fail a request: stdout escapes characters the console
   cannot encode (Windows cp1252 and `₹`).
 
@@ -230,6 +254,11 @@ contract) and that test updated.
 - Audit entry ids are assigned by the writer and are part of the hashed
   content. Never insert, update or delete `audit_log` rows by hand: the chain
   verification will (correctly) report it as tampering.
+- Audit chain key: with `AGENTSHIELD_AUDIT_HMAC_KEY` set, entry hashes are
+  HMAC-SHA256 instead of SHA-256. The key reaches writers and the verifier
+  through `Session.info` (set in `db/session.py`). Keep it outside the
+  database; changing it makes existing entries fail verification, so start a
+  new database (or keep the old key) when you set or rotate it.
 - Postgres is used in Docker (`AGENTSHIELD_DATABASE_URL=postgresql+psycopg://...`);
   audit appends take a `pg_advisory_xact_lock` there so concurrent writers
   cannot fork the chain.
@@ -238,16 +267,24 @@ contract) and that test updated.
 
 ## Security notes
 
+- **Prod start-up checks.** With `AGENTSHIELD_ENVIRONMENT=prod`, `Settings`
+  refuses to load unless `AGENTSHIELD_ADMIN_TOKEN` is set and
+  `AGENTSHIELD_SEED_DEMO_DATA=false`; a missing `AGENTSHIELD_AUDIT_HMAC_KEY`
+  logs a WARNING.
 - **Demo keys are dev-only.** `as_demo_support_bot`, `as_demo_billing_agent`,
   `as_demo_research_agent` and `as_demo_devops_agent` are public (they are in
   git). They are created only when `AGENTSHIELD_SEED_DEMO_DATA=true` and the
-  agents table is empty. Set it to `false` for anything that is not a local
-  demo, and register real agents with `POST /v1/agents` (random 256-bit key,
-  shown once).
+  agents table is empty, which `prod` does not allow. Register real agents
+  with `POST /v1/agents` (random 256-bit key, shown once, audited as
+  `admin.agent_register`).
+- **Leaked agent key.** There is no rotation or revocation endpoint yet:
+  freeze the agent (`POST /v1/agents/{id}/freeze`) to cut the key off.
 - **Admin token.** Dashboard endpoints are open unless
-  `AGENTSHIELD_ADMIN_TOKEN` is set; then they need the `X-Admin-Token` header
-  (compared in constant time). Set it for any shared or deployed instance.
-  `/v1/health` stays open for container health checks.
+  `AGENTSHIELD_ADMIN_TOKEN` is set (only possible outside prod); then they
+  need the `X-Admin-Token` header (compared in constant time). `/v1/health`
+  stays open for container health checks. Names such as `decided_by`, `actor`
+  and `updated_by` are free text sent by the dashboard and are not verified
+  until real logins exist.
 - **Dev-only endpoint.** `POST /v1/dev/tools/{name}/tamper` (rug-pull
   simulator) is mounted only when `AGENTSHIELD_ENVIRONMENT` is `dev` or `test`.
   Use `prod` for real deployments.

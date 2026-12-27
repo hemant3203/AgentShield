@@ -35,7 +35,7 @@ Other entry points (run from `backend/`):
 | `.venv\Scripts\python -m demo_agent.run_scenario --base-url http://localhost:8700` | plays the 4-agent demo story against a running gateway |
 | `.venv\Scripts\python -m redteam.runner` | runs the ablation (5 layer configurations), prints ASR / Held / utility / FPR / p95 per configuration, writes `redteam/reports/latest.json` |
 | `.venv\Scripts\python -m redteam.runner --max-asr 0` | same, exits 1 if Full AgentShield lets any attack through (CI gate) |
-| `.venv\Scripts\python -m pytest -q` | 375 tests, each on its own throw-away database |
+| `.venv\Scripts\python -m pytest -q` | 396 tests, each on its own throw-away database |
 | `.venv\Scripts\ruff check .` and `.venv\Scripts\ruff format --check .` | lint and format check (CI runs both) |
 
 ## Folder layout

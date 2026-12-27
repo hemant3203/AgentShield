@@ -34,9 +34,15 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings
 from app.core.logging import get_logger
 from app.db.models import Agent, ToolPin
+from app.db.queries import count_blocked
 from app.demo.scenarios import DemoStep, Scenario
 from app.gateway.audit import record_admin_event
-from app.gateway.breaker import unfreeze_agent
+from app.gateway.breaker import (
+    BREAKER_RESET_ACTION,
+    last_admin_action,
+    reset_violations,
+    unfreeze_agent,
+)
 from app.gateway.guards.dlp import redact_arguments, scan_text
 from app.gateway.guards.injection import extract_text, injection_evidence
 from app.gateway.pins import pin_status, pin_tool
@@ -299,10 +305,23 @@ def _clean_slate(db: Session, gateway: Gateway, scenario: Scenario, agent: Agent
 
     A frozen agent would block every step at the breaker and a tampered
     description would block at the pin check, so the demo would show an
-    earlier run instead of this one. Both resets are audited.
+    earlier run instead of this one; leftover violations would let earlier
+    runs trip the breaker in this one. Every reset is audited (actor demo).
     """
     if agent.status == "frozen":
         unfreeze_agent(db, agent, actor=DEMO_ACTOR)
+    # Every rehearsal adds blocked calls (the exfiltration email, the rogue
+    # agent's attempts). Without this, the third data-exfiltration run would
+    # trip the breaker and tell a different story, and approval checks would
+    # list other runs' blocks. rogue-agent still trips within its own run.
+    since_reset = last_admin_action(db, agent.id, BREAKER_RESET_ACTION) or ""
+    if count_blocked(db, agent.id, since_reset):
+        reset_violations(
+            db,
+            agent,
+            actor=DEMO_ACTOR,
+            reason=f"Breaker violation count reset by {DEMO_ACTOR} before a protected run",
+        )
     tools = {s.tool for s in scenario.steps}
     if scenario.tamper_tool:
         tools.add(scenario.tamper_tool)

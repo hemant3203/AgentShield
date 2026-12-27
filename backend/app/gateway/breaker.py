@@ -10,6 +10,9 @@ What counts as a violation: blocked decisions by a security layer. Tool
 errors (bad arguments) and calls already blocked *because* the agent is
 frozen are not violations, and neither are admin events. Only violations
 after the most recent unfreeze count, so an unfrozen agent starts clean.
+An ``admin.breaker_reset`` event (written by :func:`reset_violations`, used
+by the live demo before each protected run) restarts the count the same
+way without the agent having been frozen.
 
 The kill switch (manual freeze, freeze-all) uses the same frozen state.
 """
@@ -43,12 +46,22 @@ def breaker_limits(policy: Policy, settings: Settings) -> tuple[int, int]:
     return settings.breaker_violations, settings.breaker_window_min
 
 
-def _last_unfreeze(db: Session, agent_id: str) -> str | None:
+BREAKER_RESET_ACTION = "breaker_reset"
+
+
+def last_admin_action(db: Session, agent_id: str, *actions: str) -> str | None:
+    """Timestamp of the agent's latest ``admin.<action>`` event among ``actions``."""
     return db.scalar(
         select(func.max(AuditEntry.timestamp)).where(
-            AuditEntry.agent_id == agent_id, AuditEntry.tool == f"{ADMIN_TOOL_PREFIX}unfreeze"
+            AuditEntry.agent_id == agent_id,
+            AuditEntry.tool.in_([f"{ADMIN_TOOL_PREFIX}{a}" for a in actions]),
         )
     )
+
+
+def _last_unfreeze(db: Session, agent_id: str) -> str | None:
+    """Start of the current count: the latest unfreeze or breaker reset."""
+    return last_admin_action(db, agent_id, "unfreeze", BREAKER_RESET_ACTION)
 
 
 def count_violations(db: Session, agent_id: str, window_min: int) -> int:
@@ -105,6 +118,16 @@ def unfreeze_agent(db: Session, agent: Agent, *, actor: str) -> Agent:
     )
     logger.info("agent unfrozen", extra={"agent_id": agent.id, "actor": actor})
     return agent
+
+
+def reset_violations(db: Session, agent: Agent, *, actor: str, reason: str) -> None:
+    """Restart the agent's violation count (audited as ``admin.breaker_reset``).
+
+    Earlier blocks stay in the audit log; they just no longer count towards
+    the next freeze, exactly as after an unfreeze.
+    """
+    record_admin_event(db, BREAKER_RESET_ACTION, actor=actor, agent_id=agent.id, reasons=[reason])
+    logger.info("breaker violations reset", extra={"agent_id": agent.id, "actor": actor})
 
 
 def trip_if_needed(

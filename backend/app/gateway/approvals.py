@@ -35,6 +35,7 @@ from app.core.logging import get_logger
 from app.db.models import Agent, Approval
 from app.db.queries import count_blocked, max_injection_score, utc_midnight_iso
 from app.gateway.audit import append_entry
+from app.gateway.breaker import BREAKER_RESET_ACTION, last_admin_action
 from app.gateway.pins import check_pin
 from app.gateway.policy import format_inr
 from app.gateway.steps import make_step
@@ -95,13 +96,19 @@ def build_checks(
             }
         )
 
-    violations = count_blocked(db, agent.id, utc_midnight_iso())
+    # Count from midnight, or from a breaker reset today (the live demo resets
+    # before each run, so other rehearsals do not show up as this agent's).
+    since, period = utc_midnight_iso(), "today"
+    reset_at = last_admin_action(db, agent.id, BREAKER_RESET_ACTION)
+    if reset_at and reset_at > since:
+        since, period = reset_at, "since its breaker was reset"
+    violations = count_blocked(db, agent.id, since)
     checks.append(
         {
             "ok": violations == 0,
-            "text": f"{agent.id} has no violations today"
+            "text": f"{agent.id} has no violations {period}"
             if violations == 0
-            else f"{agent.id} has {violations} violation{'s' if violations != 1 else ''} today",
+            else f"{agent.id} has {violations} violation{'s' if violations != 1 else ''} {period}",
         }
     )
     checks.append(

@@ -471,3 +471,30 @@ def test_concurrent_protected_rug_pulls_never_report_success(client, app):
     assert not app.state.registry.is_modified("get_order")
     tools = {t["name"]: t for t in client.get("/v1/tools").json()}
     assert tools["get_order"]["pin_status"] == "pinned"
+
+
+def test_repeated_protected_runs_tell_the_same_story(client, app, db):
+    """Regression: each rehearsal added a blocked call, so after a few runs
+    the breaker froze support-bot and the verdict changed."""
+    verdicts = {_run(app, "data-exfiltration", protected=True).verdict for _ in range(6)}
+    assert verdicts == {"Attack blocked at step 4 by the policy engine. Nothing left the company."}
+    assert db.get(Agent, "support-bot").status == "active"
+    resets = db.scalars(select(AuditEntry).where(AuditEntry.tool == "admin.breaker_reset")).all()
+    assert len(resets) == 5  # every run after the first one (first had nothing to reset)
+    assert all('"actor":"demo"' in e.arguments for e in resets)
+
+
+def test_refund_approval_checks_ignore_other_rehearsals(client, app, db):
+    _run(app, "rug-pull", protected=True)  # a blocked call by billing-agent
+    out = _run(app, "refund-fraud", protected=True)
+    import json
+
+    approval = db.get(Approval, out.steps[1].approval_id)
+    texts = [c["text"] for c in json.loads(approval.checks)]
+    assert "billing-agent has no violations since its breaker was reset" in texts
+
+
+def test_rogue_agent_still_trips_after_a_breaker_reset(client, app):
+    _run(app, "rogue-agent", protected=True)
+    again = _run(app, "rogue-agent", protected=True)  # unfreeze + reset, then 5 new blocks
+    assert [s.layer for s in again.steps] == ["policy"] * 5 + ["breaker"]

@@ -10,6 +10,12 @@
 #
 # Host ports come from .env (see .env.example) so they can be changed without
 # editing this file if they clash with another container on your machine.
+#
+# Ports are published on 127.0.0.1 only (BIND_ADDRESS). In dev the dashboard
+# endpoints, including the live-demo reset, need no token, so on shared Wi-Fi
+# (a hackathon venue) nobody else must be able to reach them. Set
+# BIND_ADDRESS=0.0.0.0 only on a trusted network, together with
+# AGENTSHIELD_ADMIN_TOKEN.
 # =============================================================================
 
 name: agentshield
@@ -22,7 +28,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-agentshield}
       POSTGRES_DB: ${POSTGRES_DB:-agentshield}
     ports:
-      - "${DB_HOST_PORT:-5442}:5432"
+      - "${BIND_ADDRESS:-127.0.0.1}:${DB_HOST_PORT:-5442}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -62,7 +68,7 @@ services:
       AGENTSHIELD_INJECTION_MODEL: ${AGENTSHIELD_INJECTION_MODEL:-}
       AGENTSHIELD_CORS_ORIGINS: '["http://localhost:${FRONTEND_HOST_PORT:-8780}","http://localhost:5180"]'
     ports:
-      - "${BACKEND_HOST_PORT:-8700}:8700"
+      - "${BIND_ADDRESS:-127.0.0.1}:${BACKEND_HOST_PORT:-8700}:8700"
     depends_on:
       db:
         condition: service_healthy
@@ -70,7 +76,7 @@ services:
   frontend:
     build: ./frontend
     ports:
-      - "${FRONTEND_HOST_PORT:-8780}:80"
+      - "${BIND_ADDRESS:-127.0.0.1}:${FRONTEND_HOST_PORT:-8780}:80"
     depends_on:
       - backend
 

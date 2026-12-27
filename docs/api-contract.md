@@ -359,6 +359,7 @@ Response `200`:
 - `evidence`: for flagged/quarantined results, the hidden or suspicious text that was found (plain text, max 300 chars), else `null`.
 - `404` for an unknown scenario id.
 - `409` when the scenario's agent does not exist (e.g. it was deleted); `detail` says to run `POST /v1/demo/reset`.
+- `409` for `protected: true` while another protected run or a reset is in progress (one at a time, so two runs cannot tamper/restore the same tool or freeze/unfreeze the same agent under each other); try again when it has finished. Unprotected runs never conflict.
 
 ### `POST /v1/demo/scan`
 "Try your own attack": scan any text with the same guards the gateway uses, without calling a tool. Body `{"text": "..."}` (max 20,000 chars, `422` above).
@@ -381,4 +382,4 @@ Response `200`:
 `thresholds` are the gateway's configured `injection_flag_threshold` and `injection_quarantine_threshold` (so a score meter matches the server). `revealed` lists text that was hidden from a human reader (hidden CSS, HTML comments, zero-width / Unicode tag characters, base64) as plain strings (each at most 300 chars, at most 10 strings). `dlp.blocked_types` are the found types that support-bot's policy `data.block` would block. Matched values are never returned.
 
 ### `POST /v1/demo/reset`
-Body `{}`. Puts the whole system back to a clean demo state: deletes audit entries, approvals, policy versions, agents and tool pins, re-seeds the demo agents and policies, resets mock services, rate-limit windows and tampered descriptions. The new audit chain starts with an `admin.demo_reset` entry. Response `{"ok": true, "agents": 4}`.
+Body `{}`. Puts the whole system back to a clean demo state: deletes audit entries, approvals, policy versions, agents and tool pins, re-seeds the demo agents and policies, resets mock services, rate-limit windows and tampered descriptions. The new audit chain starts with an `admin.demo_reset` entry. Response `{"ok": true, "agents": 4}`. `409` while a protected run (or another reset) is in progress.

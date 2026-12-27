@@ -22,7 +22,10 @@ left the company, refunds, deleted users, exports).
 from __future__ import annotations
 
 import secrets
+import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -74,6 +77,30 @@ LAYER_LABELS = {
 
 class DemoUnavailable(Exception):
     """The scenario cannot run in the current state (e.g. its agent is missing)."""
+
+
+# Protected runs and the reset change shared state (tool descriptions, pins,
+# the agent's frozen status, the whole database). Two of them overlapping
+# (two browser tabs, a reset mid-run) can tamper a tool while another run
+# re-pins it, so one could pin the tampered text or report a rug pull as
+# "succeeded even with AgentShield". Only one runs at a time; a second gets
+# a 409 instead of waiting, because a demo click should answer at once.
+# Unprotected runs use their own isolated gateway and may overlap freely.
+# The lock is per process: run the dev server with a single worker.
+_EXCLUSIVE = threading.Lock()
+
+
+@contextmanager
+def exclusive_demo() -> Iterator[None]:
+    """Hold the demo lock or raise :class:`DemoUnavailable` immediately."""
+    if not _EXCLUSIVE.acquire(blocking=False):
+        raise DemoUnavailable(
+            "Another demo run or reset is in progress; try again when it has finished"
+        )
+    try:
+        yield
+    finally:
+        _EXCLUSIVE.release()
 
 
 # ---------------------------------------------------------------------------
@@ -189,7 +216,8 @@ def run_scenario(
     session_id: str | None
     if protected:
         session_id = new_demo_session_id(scenario)
-        played = _play(scenario, gateway, db, session_id)
+        with exclusive_demo():
+            played = _play(scenario, gateway, db, session_id)
     else:
         session_id = None
         logger.info(

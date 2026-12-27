@@ -428,3 +428,46 @@ def test_reset_and_a_concurrent_audit_write_do_not_deadlock(client, app, monkeyp
         assert verify_chain(db).valid is True
         with chain_locked(db), chain_locked(db):  # re-entrant in one thread
             pass
+
+
+def test_only_one_protected_run_or_reset_at_a_time(client, app):
+    """Regression: overlapping protected runs could pin a tampered description
+    or report a rug pull as "succeeded even with AgentShield"."""
+    from app.demo.runner import DemoUnavailable, exclusive_demo
+
+    with exclusive_demo():  # another protected run or reset is in progress
+        with pytest.raises(DemoUnavailable):
+            _run(app, "rug-pull", protected=True)
+        busy = client.post("/v1/demo/scenarios/rug-pull/run", json={"protected": True})
+        assert busy.status_code == 409 and "in progress" in busy.json()["detail"]
+        assert client.post("/v1/demo/reset", json={}).status_code == 409
+        # Unprotected runs use their own isolated gateway and are never refused.
+        free = client.post("/v1/demo/scenarios/rug-pull/run", json={"protected": False})
+        assert free.status_code == 200 and free.json()["attacker_succeeded"] is True
+    # Released afterwards (also after an error inside a run).
+    assert _run(app, "rug-pull", protected=True).attacker_succeeded is False
+    assert client.post("/v1/demo/reset", json={}).status_code == 200
+
+
+def test_concurrent_protected_rug_pulls_never_report_success(client, app):
+    import threading
+
+    results: list[object] = []
+
+    def run_one() -> None:
+        try:
+            results.append(_run(app, "rug-pull", protected=True))
+        except Exception as exc:  # noqa: BLE001 - DemoUnavailable expected for losers
+            results.append(exc)
+
+    threads = [threading.Thread(target=run_one) for _ in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(20)
+    runs = [r for r in results if isinstance(r, DemoRunResponse)]
+    assert len(results) == 6 and runs
+    assert all(r.attacker_succeeded is False for r in runs)
+    assert not app.state.registry.is_modified("get_order")
+    tools = {t["name"]: t for t in client.get("/v1/tools").json()}
+    assert tools["get_order"]["pin_status"] == "pinned"

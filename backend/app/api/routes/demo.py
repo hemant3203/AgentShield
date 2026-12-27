@@ -86,5 +86,8 @@ def reset(
     settings: Settings = Depends(get_settings_dep),
 ) -> DemoResetResponse:
     """Wipe and re-seed everything the demo touches (body ``{}`` is accepted and ignored)."""
-    agents = reset_demo(db, gateway=gateway, policies_dir=settings.policies_dir)
+    try:
+        agents = reset_demo(db, gateway=gateway, policies_dir=settings.policies_dir)
+    except DemoUnavailable as exc:  # a protected run is in progress
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     return DemoResetResponse(ok=True, agents=agents)

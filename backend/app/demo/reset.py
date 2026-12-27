@@ -28,7 +28,7 @@ from sqlalchemy.orm import Session
 
 from app.core.logging import get_logger
 from app.db.models import Agent, Approval, AuditEntry, PolicyVersion, ToolPin
-from app.demo.runner import DEMO_ACTOR
+from app.demo.runner import DEMO_ACTOR, exclusive_demo
 from app.gateway.audit import chain_locked, record_admin_event
 from app.gateway.pipeline import Gateway
 from app.gateway.policy import SlidingWindowRateLimiter
@@ -42,7 +42,17 @@ _WIPE_ORDER = (Approval, AuditEntry, PolicyVersion, ToolPin, Agent)
 
 
 def reset_demo(db: Session, *, gateway: Gateway, policies_dir: Path) -> int:
-    """Reset everything the demo touches. Returns the number of agents afterwards."""
+    """Reset everything the demo touches. Returns the number of agents afterwards.
+
+    Raises :class:`~app.demo.runner.DemoUnavailable` if a protected demo run
+    (or another reset) is in progress: wiping the database under a running
+    scenario would leave both half done.
+    """
+    with exclusive_demo():
+        return _reset(db, gateway=gateway, policies_dir=policies_dir)
+
+
+def _reset(db: Session, *, gateway: Gateway, policies_dir: Path) -> int:
     # In-memory first: the pins seeded below must hash the original
     # descriptions, not tampered ones.
     restored = sorted(

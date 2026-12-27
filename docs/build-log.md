@@ -39,7 +39,8 @@ frontend commands from `frontend/`. Commands are written for PowerShell;
 | 7 Backend review fixes | `207201f` to `585233c` | security fixes from the backend code review (M1-M6, S1-S8) |
 | 8 Integration | `da9148c` to `d8ec7ac` | reply_ticket gap, .env lookup, compose settings, dashboard follow-ups |
 | 9 Documentation refresh | `732721e` to `098bbec` | docs updated to match the fixes |
-| 10 Live demo | `a3f6ecb` onwards | side-by-side attack demo for presentations, scanner, reset, one-command launcher, presenter script |
+| 10 Live demo | `a3f6ecb` to `b88a1c8` | side-by-side attack demo for presentations, scanner, reset, one-command launcher, presenter script |
+| 11 Live demo review fixes and hardening | `2b9e134` to `e6a8a0d` | code-review fixes for the demo (locking, regex timing, breaker, reset atomicity, log tags, evidence kind, accessibility), loopback-only ports, auto-restart |
 
 ---
 
@@ -924,9 +925,204 @@ was also the first verified Docker build of the project.
 - `b9bed9d` docs: add live demo presenter script: [demo-script.md](demo-script.md),
   the presenter's playbook (pitch, checklist, 5-minute run of show,
   variants, judge questions, backup plan).
-- `3410c14` docs: link the live demo from the README and fix Docker status
-- `docs: extend build log and architecture with the live demo`: this
-  update, plus architecture, threat model and CONTRIBUTING.
+- `3410c14` docs: link the live demo from the README and fix Docker status:
+  a "Live demo (for presentations)" section in the README, verified Docker
+  status, repo layout and test count.
+- `b88a1c8` docs: extend build log and architecture with the live demo:
+  Phase 10 of this log, the live demo section of architecture.md, the
+  demo-endpoint risk in the threat model and the `scripts` scope in
+  CONTRIBUTING.
+
+## Phase 11: Live demo review fixes and hardening
+
+The code reviewer read the whole live demo (backend, dashboard, launcher)
+and the manager rehearsed it on the Docker/Postgres stack. Each finding
+became its own commit, as in Phases 4 and 7. The commits are listed in
+branch order; the dashboard side of a contract change (`09a4226`,
+`05e6264`) sits next to its backend commit (`a5692fd`, `4180e72`).
+
+What the manager verified on the Docker/Postgres stack afterwards:
+396 backend tests pass; frontend lint and build are clean; the red-team
+table is unchanged (ASR 100 -> 0, Held 16.1, utility 100, FPR 0). Six
+concurrent protected rug-pull runs: one 200, five 409, no false success,
+pins intact; a reset during a run gets 409 and nothing hangs. Five protected
+data-exfiltration rehearsals in a row give the same verdict. A 20,000-char
+adversarial paste into the scanner returns promptly. All six scanner presets
+behave as documented in [demo-script.md](demo-script.md).
+
+### `2b9e134` build(docker): publish ports on localhost only by default
+
+- **What:** every published port is bound to `BIND_ADDRESS` (default
+  `127.0.0.1`), documented in `.env.example` and `docker-compose.yml`.
+- **Why:** in dev the dashboard endpoints, including `POST /v1/demo/reset`,
+  need no admin token, and Docker published the ports on every interface:
+  on hackathon Wi-Fi anyone could wipe the audit log or approve refunds.
+  Found by the writer. Expose on a LAN only with `0.0.0.0` *and*
+  `AGENTSHIELD_ADMIN_TOKEN`.
+- **Verify:** `docker compose config`; `docker compose ps` shows
+  `127.0.0.1:<port>`; the dashboard still reaches the gateway.
+
+### `ac02cc7` fix(scripts): start Docker reliably and parse .env like compose
+
+- **What:** in `scripts/demo.ps1` the engine check relaxes
+  `$ErrorActionPreference` locally; a shared `Get-EnvValue` ignores
+  trailing comments, quotes and blank values; the script stops with a clear
+  message if the gateway runs with `AGENTSHIELD_ENVIRONMENT=prod`.
+- **Why:** found in code review: on Windows PowerShell 5.1 the script
+  crashed instead of starting Docker Desktop, and a line copied from
+  `.env.example` made `#` the admin token.
+- **Verify:** run the script with Docker Desktop closed; it starts it.
+
+### `05e6264` fix(frontend): label demo evidence by kind
+
+- **What:** evidence boxes say "Hidden text found", "Suspicious text found"
+  or, for an older backend without `evidence_kind`, "Flagged text".
+- **Why:** calling a visible line "hidden" overstates the attack in front
+  of an audience that can read the email itself.
+- **Verify:** run a scenario on `/demo`; read_email's box says "Hidden text
+  found".
+
+### `3144bc9` fix(frontend): announce demo results with persistent live regions
+
+- **What:** always-mounted, visually hidden `role="status"` regions for
+  each attack column and the scanner, filled with a one-sentence summary.
+- **Why:** found in code review: screen readers do not announce a live
+  region that is mounted together with its text.
+- **Verify:** with NVDA or Narrator, launch an attack and scan a preset;
+  both outcomes are read once.
+
+### `09a4226` fix(frontend): prevent overlapping demo runs and resets
+
+- **What:** the run state moves up to `LiveDemoPage`: "Reset demo" is
+  disabled during an attack, launch and the picker during a reset; a 409
+  becomes a calm note ("Another demo run is in progress, try again in a
+  moment.") instead of a red "This run failed".
+- **Why:** the backend now refuses overlapping protected runs and resets
+  (`a5692fd`); an error in both columns would look like AgentShield broke
+  mid-demo.
+- **Verify:** launch an attack and check "Reset demo" is disabled; start a
+  protected run from a second tab at the same time: the note appears and
+  nothing turns red.
+
+### `a52fafc` fix(demo): take audit locks in one order so reset cannot deadlock
+
+- **What:** `_CHAIN_LOCK` is an `RLock`; new `audit.chain_locked(db)` takes
+  the process lock, then the Postgres advisory lock; `append_entry` and
+  the whole reset transaction use it.
+- **Why:** found in code review and reproduced on Postgres: the reset took
+  the two locks in the opposite order to normal audit writes, so a tool
+  call during a reset hung the gateway.
+- **Verify:** `pytest -q tests/test_demo.py -k deadlock`
+
+### `a5692fd` fix(demo): run one protected demo or reset at a time
+
+- **What:** `runner.exclusive_demo()`, a non-blocking per-process lock held
+  by protected runs and the reset; a busy lock is a 409 ("Another demo run
+  or reset is in progress"). Unprotected runs stay concurrent. Contract
+  section 8 documents the 409.
+- **Why:** found in code review: overlapping runs restored a tool while
+  another was mid-call, so 5 of 18 concurrent rug-pull runs falsely
+  reported "succeeded even with AgentShield", and a run could pin the
+  tampered text.
+- **Verify:** `pytest -q tests/test_demo.py -k "one_protected or concurrent"`
+
+### `19b72e1` fix(guards): bound the hidden-styled-element regex
+
+- **What:** every quantifier in `_STYLED_ELEMENT` is bounded; HTML comments
+  are found with a linear `str.find` scan; `_ANY_TAG` is `<[^<>]+>`; the DLP
+  email pattern uses the real length limits (local part 64, domain 253,
+  TLD 63).
+- **Why:** found in code review: an unclosed-tag paste took minutes at the
+  scanner's 20,000-char limit and blocked the server thread; two
+  pre-existing patterns took about 0.5 s. Now at most 0.1 s, with identical
+  detection results and an identical red-team table.
+- **Verify:** `pytest -q tests/test_injection.py -k "fast or bounded"`;
+  `python -m redteam.runner --max-asr 0`
+
+### `fc254fa` fix(demo): reset breaker violations in each protected run's clean slate
+
+- **What:** `breaker.reset_violations()` writes `admin.breaker_reset`
+  (audited); violation counts start after the latest unfreeze or breaker
+  reset; a protected run's clean slate resets the count when needed;
+  approval cards then say "since its breaker was reset" instead of "today".
+- **Why:** found in code review: a few data-exfiltration rehearsals froze
+  support-bot mid-story, and approval cards counted other scenarios'
+  blocks. Old blocks stay in the audit log; rogue-agent still trips the
+  breaker within its own run.
+- **Verify:** `pytest -q tests/test_demo.py tests/test_breaker.py tests/test_approvals.py`
+
+### `0b0ee03` fix(demo): make reset atomic for in-memory state and keep the limiter
+
+- **What:** memory (tool descriptions, mock world, rate-limit windows) is
+  changed only after the database commit; pins are seeded from
+  `registry.pristine()`; `SlidingWindowRateLimiter.reset()` clears the
+  existing limiter.
+- **Why:** found in code review: a failed reset left fresh memory next to
+  the old database, and replacing the limiter dropped its configuration.
+- **Verify:** `pytest -q tests/test_demo.py -k reset`
+
+### `eb73f8f` fix(backend): tag log lines from isolated gateways
+
+- **What:** an `isolated_ctx` context variable adds `isolated=True` to every
+  log line from a throw-away gateway (red-team cases, unprotected demo
+  runs); their start-up lines drop to DEBUG (`routine_level()`).
+- **Why:** found in code review: simulated "tool call allowed ...
+  send_email" lines and repeated "AgentShield started" lines looked like
+  the real gateway's in the server log.
+- **Verify:** `pytest -q tests/test_redteam.py -k tagged`
+
+### `4180e72` feat(demo): say whether demo evidence was hidden or merely suspicious
+
+- **What:** `classified_evidence()` in `guards/injection.py`; demo steps get
+  `evidence_kind` (`hidden` | `suspicious` | `null`); contract section 8
+  updated.
+- **Why:** code review nit: the dashboard labelled visible lines as hidden.
+- **Verify:** `pytest -q tests/test_demo.py -k evidence tests/test_injection.py -k evidence`
+
+### `bf8348e` docs(backend): update the test count after the demo review fixes
+
+- **What:** `backend/README.md` says 396 tests.
+- **Why:** the review fixes added 21 regression tests.
+- **Verify:** `pytest -q`
+
+### `61fa01f` build(docker): auto-restart services and log native crash stacks
+
+- **What:** `restart: unless-stopped` on db, backend and frontend;
+  `PYTHONFAULTHANDLER=1` in the backend image.
+- **Why:** during the final rehearsal the backend exited once with code 139
+  (SIGSEGV) during a red-team run, without a Python traceback. It did not
+  reproduce in about a dozen further runs; the cause is still unknown (see
+  the threat model). A rare crash must not end a demo, and a next one must
+  leave a stack trace.
+- **Verify:** `docker compose config` shows the restart policies.
+
+### `7986409` fix(scripts): retry the red-team run once after a dropped connection
+
+- **What:** the health wait becomes `Wait-Gateway`; if the red-team request
+  fails, the launcher waits for the restarted gateway and retries once.
+- **Why:** the launcher failed outright when the crash above hit its
+  red-team step. Retrying is safe because the report is recomputed from
+  scratch.
+- **Verify:** run `scripts\demo.ps1`; the red-team table is printed.
+
+### `54e09c5` fix(docker): also publish ports on IPv6 loopback
+
+- **What:** backend and dashboard ports are also bound to `BIND_ADDRESS_V6`
+  (default `[::1]`).
+- **Why:** Windows resolves `localhost` to `::1` first; with IPv4 only,
+  every new connection waited for the fallback. Measured: 702 ms -> 21 ms
+  per request to http://localhost.
+- **Verify:** open http://localhost:8780; pages load without the delay.
+
+### `e6a8a0d` fix(docker): run the gateway under an init so crashes really restart it
+
+- **What:** `init: true` runs uvicorn under tini instead of as PID 1.
+- **Why:** Linux ignores default-action signals for PID 1, so the crashed
+  process kept running in an unknown state and Docker had nothing to
+  restart. tini also forwards SIGTERM and reaps zombies.
+- **Verify:** sending SIGSEGV to uvicorn logged "Fatal Python error:
+  Segmentation fault" with thread stacks, RestartCount went to 1 and the
+  gateway was healthy again after about 3.6 s.
 
 When you add a commit, add a section here in the same style (or at least for
 every `feat` and `fix`), so the log stays the map of the history.

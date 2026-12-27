@@ -37,7 +37,8 @@ We use [Conventional Commits](https://www.conventionalcommits.org/):
 | `api` | REST endpoints used by the dashboard |
 | `redteam` | attack/benign suites and runner |
 | `demo` | scripted demo agent (`backend/demo_agent/`) and live demo backend (`backend/app/demo/`) |
-| `frontend` | React dashboard (including the `/demo` screen) |
+| `playground` | playground backend (`backend/app/playground/`, dev/test only): catalog, explanations, sandbox runner, presets |
+| `frontend` | React dashboard (including the `/demo` and `/playground` screens and theming) |
 | `docker` | Dockerfiles and docker-compose |
 | `scripts` | helper scripts in `scripts/` (e.g. `demo.ps1`, the live demo launcher) |
 | `ci` | GitHub Actions |

@@ -1,4 +1,4 @@
-# AgentShield threat model (v1.2)
+# AgentShield threat model (v1.3)
 
 This document lists what AgentShield protects, who it protects against, where
 the trust boundaries are, which attacks we considered, which layer mitigates
@@ -15,7 +15,9 @@ backend security review (commits `207201f` to `da9148c`, see
 listed. v1.2 adds the dev/test-only live demo endpoints (Phase 10 of the
 build log) to the residual risks; after the demo's code review it notes
 the loopback-only port default, the one-demo-at-a-time lock and an open
-crash issue (Phase 11).
+crash issue (Phase 11). v1.3 adds the dev/test-only playground (Phase 12):
+a new trust boundary (it acts as any agent without a key), attack A18 and
+three residual risks.
 
 ## 1. System in one picture
 
@@ -79,6 +81,14 @@ whole design rests on.
    outside the database, also a full recomputation.
 6. **Gateway → Slack.** Outbound alerts only; failures never affect
    enforcement, and the webhook URL (a credential) is never logged.
+7. **Playground → gateway (dev/test only).** `POST /v1/playground/call`
+   sends a tool call *as any agent without its API key*, so here the
+   caller's identity comes from the admin token (when set) and from who can
+   reach the port, not from an agent key. The endpoints exist only in
+   `dev`/`test`. Calls with a layer switched off never reach the real
+   gateway: they run in an isolated sandbox gateway (own in-memory
+   database and mock world), which trusts the real system's policies,
+   descriptions, pins and freezes but never writes back to it.
 
 ## 5. Attack surfaces and mitigations
 
@@ -104,6 +114,7 @@ relative to `backend/app/` unless shown otherwise.
 | A15 | **URL parser confusion** against `only_domains` (`evil.com\.docs.company.com`, `user@` parts, percent-encoded or look-alike Unicode hosts) | LLM02 | `url_host()` refuses ambiguous URLs, lower-cases and IDNA-encodes hosts; the policy schema rejects `""` and `"*"` as domains | `gateway/policy.py`, `schemas/policy.py` | `tests/test_policy.py -k "url or domains"` |
 | A16 | **Sensitive data kept by the gateway**: blocked exfiltration attempts stored verbatim in the audit log; Slack webhook URL in logs | LLM02 | DLP-detected values stored as `[REDACTED:<type>]` (recipients kept as evidence); webhook never logged | `gateway/audit.py`, `gateway/guards/dlp.py`, `gateway/notifier.py`, `core/logging.py` | `tests/test_dlp.py -k redact`, `tests/test_injection.py -k slack` |
 | A17 | **Log forging** through a crafted `X-Request-ID` | – | only `^[A-Za-z0-9-]{1,64}$` is accepted, otherwise a fresh id is generated | `main.py` | `tests/test_api_tidy.py` |
+| A18 | **Acting as an agent through the playground** (no API key needed), or using its layer switches to weaken the real gateway | – | routes mounted only in `dev`/`test` (404 in `prod`), behind the admin token when it is set; every call is marked in step 1 and in the audit log ("playground acts as <agent> (dev only)"), held calls say "Sent from the playground"; with any layer off the call runs only in an isolated sandbox, so the real gateway's layers never change; a real freeze is mirrored into layer-off sandboxes one way (the kill switch is never a toggle away); the session reset id is checked against the session-id pattern before it is logged | `api/routes/playground.py`, `main.py`, `playground/runner.py`, `playground/sessions.py`, `isolated.py` | `tests/test_playground.py` (`-k "prod or admin_token or freeze or sandbox"`) |
 
 Measured effect on our scripted suite (31 attacks, 22 benign tasks): attack
 success rate drops from 100% without protection to 0% with all layers, with
@@ -130,6 +141,9 @@ These are known and not (fully) mitigated today.
 | Rug-pull re-pin quirk (dev) | the dev tamper endpoint changes a description in memory only. If an operator re-pins the tampered text, a restart restores the original text, which then no longer matches the pin and is blocked until re-pinned | fail-safe today (blocks, never allows); `POST /v1/demo/reset` (or a protected demo run for that scenario's tools) restores the original text and re-pins it |
 | Live demo endpoints in a reachable dev deployment | `/v1/demo/*` exists whenever `AGENTSHIELD_ENVIRONMENT` is `dev` or `test`, where the admin token is optional. Anyone who can reach the gateway's port can then call `POST /v1/demo/reset`, which deletes the whole audit log, all approvals, all agents (not only the demo ones) and policy history, and starts a new valid chain; and a protected demo run unfreezes its agent, resets its breaker count and re-pins its tools (audited, actor `demo`) | **mitigated by default** since `2b9e134` / `54e09c5`: Docker Compose publishes every port on loopback only (`BIND_ADDRESS=127.0.0.1`, `BIND_ADDRESS_V6=[::1]`), so other people on a shared network (e.g. hackathon Wi-Fi) cannot reach it. Exposing it on a LAN (`0.0.0.0` / `[::]`) must go together with `AGENTSHIELD_ADMIN_TOKEN` ([demo-script.md](demo-script.md#8-backup-plan)). Otherwise accepted for dev/test only: wiping the history is what a demo needs, the wipe is a WARNING log line and the first entry of the new chain (`admin.demo_reset`), and the routes are never mounted in `prod` (tested: every demo route is 404 in a prod-valid app). Never use a `dev` deployment for real data |
 | Overlapping demo actions (dev) | protected runs and the reset change shared state (tool descriptions, pins, frozen status, the whole database). Before `a5692fd`, concurrent runs could restore a tool mid-call (false "attack succeeded" verdicts) or pin a tampered description | one protected run or reset at a time (`runner.exclusive_demo()`, a non-blocking lock); others get 409. The lock is per process, which is enough for the single-worker dev server; several workers would need a database or Redis lock. Audit locks are taken in one order (`a52fafc`), so a reset during tool calls cannot deadlock |
+| Playground in a reachable dev deployment | in `dev`/`test` the admin token is optional, and the playground sends real calls as any agent without its key. Anyone who can reach the gateway's port could cause real effects in the mock world, add requests to the approvals queue, taint an agent (its outbound calls are then held for 30 minutes) or send blocked calls on purpose until the circuit breaker freezes an agent | **mitigated by default**: ports on loopback only (`BIND_ADDRESS`, `BIND_ADDRESS_V6`); exposing a dev deployment on a LAN must go together with `AGENTSHIELD_ADMIN_TOKEN` (tested: the playground needs the token when it is set); never mounted in `prod` (tested: every playground route is 404 in a prod-valid app); every playground call is marked in the audit log. Never connect a `dev` deployment to real data or real tools |
+| Sandboxes share the gateway's process | playground sandboxes are isolated in data (own in-memory database, mock world, tool registry), not in resources: up to 20 of them use the gateway's memory and CPU, and their log lines go to the same server log. Their copy of the agents includes the API-key **hashes** (never the keys), in the same process that already holds them | cap of 20 sessions (least recently used closed first), closed after 30 minutes idle (swept on the next lookup) and on shutdown; one lock per sandbox; log lines tagged `isolated=True` and sandbox owner alerts logged at INFO, never sent. Not present in `prod` |
+| Playground explanations can be incomplete | the plain sentences are generated from each step's real detail (an unknown detail is quoted as it is, never replaced by filler), but the "would have been stopped" answer for a layer-off call is a dry run on the session as it happened with the layers off: a poisoned email read with the injection guard off left no taint, so a later call's answer can miss that taint would have held it | documented in contract section 9; the real-life cases run with every layer on and are checked against their `expected_decision` by the tests; an exact answer would need a second, all-layers-on execution, which the runner avoids on purpose (nothing runs twice) |
 | Unexplained gateway crash (known issue, under investigation) | during a rehearsal the backend container exited once with code 139 (SIGSEGV, native crash, no Python traceback) during a red-team run, about 1 in 12 runs; it could not be reproduced (main thread and server, SQLite and Postgres, cold starts, 150 concurrent unprotected demo runs). Root cause unknown. While it is down, agents cannot act (fail closed) | `restart: unless-stopped` and `init: true` (tini) in Docker Compose: a crash ends the process and the gateway is healthy again in about 3.6 s (verified with a real SIGSEGV); `PYTHONFAULTHANDLER=1` logs every thread's stack if it happens again; `scripts/demo.ps1` retries the red-team step once. Next: collect the stack from the next occurrence |
 | Taint window length | after `taint.window_min` minutes the agent is trusted again, even if the poisoned text is still in its context | longer windows for high-tier agents; taint until the agent's context is reset |
 | Single gateway | if it is down, agents cannot act (fail closed); if it is bypassed (agent given real credentials), nothing is enforced | deployment rule: agents never hold tool credentials |

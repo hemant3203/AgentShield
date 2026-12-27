@@ -9,8 +9,8 @@ policy, blocks data leaks in the arguments, scans what comes back for prompt
 injection, asks a human before risky actions, freezes agents that misbehave,
 and writes a tamper-evident audit log. A React dashboard shows all of it.
 
-> Status: working prototype. Backend gateway, dashboard, live demo,
-> red-team suite, Docker Compose and CI are in place; the Docker stack is
+> Status: working prototype. Backend gateway, dashboard (light and dark
+> theme), live demo, playground, red-team suite, Docker Compose and CI are in place; the Docker stack is
 > verified with Docker Desktop on Windows (compose, Postgres 16). See
 > [Roadmap](#roadmap) for what is done and what is planned, and
 > [docs/build-log.md](docs/build-log.md) for the commit-by-commit history.
@@ -50,9 +50,31 @@ the injection score, the hidden text revealed and the personal data found.
 **Presenter mode** (header toggle) scales the page by 125% for projectors;
 **Reset demo** puts everything back to a clean state between audiences.
 
-The live demo exists only when `AGENTSHIELD_ENVIRONMENT` is `dev` or `test`
-(the default in Docker Compose and locally), because its reset wipes the
-audit log. Docker publishes the ports on this computer only by default, so
+For hands-on questions, the **Playground** (`/playground`, next item in the
+sidebar) lets a judge or manager send any tool call as any of the four demo
+agents and watch each of the 8 checkpoints decide, with one plain-English
+sentence per checkpoint:
+
+- **All protections on:** the call goes to the real gateway and shows up in
+  the audit log, Session replay and Approvals.
+- **Switch a protection off:** the call runs in an isolated sandbox copy
+  (the real system is never weakened), and the result says which layer
+  *would* have stopped it, e.g. "with all layers on it would have been
+  blocked at checkpoint 4 (Argument guard)".
+- **Real-life cases:** 9 one-click stories (fake supplier invoice, a
+  'cousin' asking for someone's Aadhaar, an image link that smuggles data
+  out, a ₹5,000 refund, a production rollback, ...) that promise their
+  outcome before they run and then compare "expected vs what happened".
+  They run in a fresh sandbox with every protection on, so they tell the
+  same story every time and never freeze a real agent.
+
+The dashboard has a **Light / Dark / System** theme switch at the bottom of
+the sidebar (test both on the projector).
+
+The live demo and the playground exist only when `AGENTSHIELD_ENVIRONMENT`
+is `dev` or `test` (the default in Docker Compose and locally), because the
+reset wipes the audit log and the playground acts as an agent without its
+API key. Docker publishes the ports on this computer only by default, so
 nobody else on a shared Wi-Fi can reach it. One protected run or reset runs
 at a time; a second one gets a short "another demo run is in progress"
 note. What to click and what to say, timings, judge questions and a
@@ -91,7 +113,8 @@ real tool credentials, only an AgentShield API key.
                                             │
                                             ▼
                          Dashboard (React): live events, replay, approvals,
-                         policies, red-team results, architecture
+                         policies, red-team results, architecture,
+                         live demo and playground (dev/test)
 ```
 
 Every call returns the decision (`allowed`, `blocked`, `flagged`, `pending`,
@@ -149,12 +172,22 @@ replay exactly why a call was allowed or stopped. Details:
   blocking, to roll out a policy safely. The kill switch is still enforced.
 - **Ablation runner**: the red-team suite runs once per layer configuration
   and reports what each layer adds.
+- **Playground (dev/test only)**: send any tool call as any agent, see each
+  checkpoint's decision in plain English, switch layers off (in an isolated
+  sandbox) to see what each one stops, and run 9 real-life cases whose
+  expected decisions are checked by the backend tests.
+- **Light and dark theme**: Light / Dark / System toggle in the sidebar; the
+  colour palette is CSS variables, so every screen follows it, with no white
+  flash on load and contrast checked against WCAG AA.
 
 ## Screenshots
 
-No screenshots are committed yet. To add them, run the live demo, capture
-`/demo` after a data-exfiltration run, the Session replay, Approvals and
-Red-team screens, save them under `docs/images/` and link them here (the
+No screenshots are committed yet. The dashboard has eight screens: Live
+demo and Playground (dev/test only), Overview, Session replay, Approvals,
+Agents & policies, Red-team & evals and Architecture. To add screenshots,
+run the live demo, capture `/demo` after a data-exfiltration run, the Playground with a blocked call
+and a real-life case, the Session replay, Approvals and Red-team screens
+(in light and dark), save them under `docs/images/` and link them here (the
 list in [docs/demo-script.md](docs/demo-script.md#8-backup-plan) doubles as
 a presentation backup).
 
@@ -365,7 +398,7 @@ AgentShield/
 │   ├── app/
 │   │   ├── main.py              create_app(): wiring, request-ID middleware
 │   │   ├── seed.py              demo agents, policies, tool pins on start-up
-│   │   ├── isolated.py          throw-away in-memory gateways (red-team, unprotected demo runs)
+│   │   ├── isolated.py          throw-away in-memory gateways (red-team, unprotected demo runs, playground sandboxes)
 │   │   ├── core/                config, logging, security, clock, checksums
 │   │   ├── db/                  SQLAlchemy models, session, shared queries
 │   │   ├── gateway/             the 8-step pipeline and its layers
@@ -374,22 +407,24 @@ AgentShield/
 │   │   │   ├── taint.py pins.py spotlight.py notifier.py steps.py
 │   │   │   └── guards/          dlp.py, injection.py
 │   │   ├── demo/                live demo (dev/test only): scenarios, runner, scan, reset
+│   │   ├── playground/          playground (dev/test only): catalog, plain-English explanations, runner, sandbox sessions, presets
 │   │   ├── tools/               mock services, synthetic data, tool registry
 │   │   ├── schemas/             pydantic request/response models
 │   │   └── api/routes/          REST endpoints (agent-facing + dashboard)
 │   ├── policies/                one YAML policy per demo agent
 │   ├── redteam/                 attacks.yaml, benign.yaml, injection_samples.yaml, runner.py
 │   ├── demo_agent/              scripted demo story (run_scenario.py)
-│   ├── tests/                   pytest suite (396 tests)
+│   ├── tests/                   pytest suite (455 tests)
 │   └── Dockerfile
 ├── frontend/                    React 18 · Vite · TypeScript · Tailwind dashboard
-│   ├── src/api|hooks|components|pages|lib   (Live demo: pages/LiveDemoPage.tsx, components/demo/)
+│   ├── src/api|hooks|components|pages|lib   (Live demo: pages/LiveDemoPage.tsx, components/demo/;
+│   │                                          Playground: pages/PlaygroundPage.tsx, components/playground/)
 │   ├── nginx.conf               Docker: serves the app, proxies /api to the backend
 │   └── Dockerfile
 ├── scripts/
 │   └── demo.ps1                 one-command launcher for live demos
 ├── docs/
-│   ├── demo-script.md           presenter script for the live demo
+│   ├── demo-script.md           presenter script for the live demo and the playground
 │   ├── architecture.md          pipeline, modules, status
 │   ├── api-contract.md          every endpoint and the policy YAML format
 │   ├── threat_model.md          what we defend against and what we do not
@@ -417,7 +452,7 @@ working directory. Docker Compose forwards every gateway setting from the root
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `AGENTSHIELD_ENVIRONMENT` | `dev` | `dev` / `test` / `prod`. `dev` and `test` mount the rug-pull simulator and the live demo endpoints (`/v1/demo/*`). `prod` enforces the safety rules below. |
+| `AGENTSHIELD_ENVIRONMENT` | `dev` | `dev` / `test` / `prod`. `dev` and `test` mount the rug-pull simulator, the live demo endpoints (`/v1/demo/*`) and the playground (`/v1/playground/*`). `prod` enforces the safety rules below. |
 | `AGENTSHIELD_LOG_LEVEL` | `INFO` | Python log level |
 | `AGENTSHIELD_LOG_JSON` | `false` | JSON log lines (compose sets `true`) |
 | `AGENTSHIELD_DATABASE_URL` | SQLite file `backend/agentshield.db` | e.g. `postgresql+psycopg://user:pass@host:5442/agentshield` |
@@ -428,7 +463,7 @@ working directory. Docker Compose forwards every gateway setting from the root
 | `AGENTSHIELD_ADMIN_TOKEN` | unset | if set, dashboard endpoints require header `X-Admin-Token`; required in `prod` |
 | `AGENTSHIELD_AUDIT_HMAC_KEY` | unset | secret for the audit chain (HMAC-SHA256). Strongly recommended outside dev; `prod` logs a warning without it. Keep it out of the database; changing it makes older entries fail verification. |
 | `AGENTSHIELD_ENFORCEMENT_MODE` | `enforce` | `enforce` or `monitor` (shadow mode) |
-| `AGENTSHIELD_ENABLE_POLICY` / `_DLP` / `_INJECTION` / `_TAINT` / `_APPROVALS` / `_BREAKER` / `_TOOL_PINS` | `true` | layer toggles, used by the ablation runner; keep on in real use |
+| `AGENTSHIELD_ENABLE_POLICY` / `_DLP` / `_INJECTION` / `_TAINT` / `_APPROVALS` / `_BREAKER` / `_TOOL_PINS` | `true` | layer toggles, used by the ablation runner; keep on in real use. A layer switched off here is shown as "Locked: switched off on the server" in the playground |
 | `AGENTSHIELD_BREAKER_VIOLATIONS` / `AGENTSHIELD_BREAKER_WINDOW_MIN` | `5` / `10` | breaker default when a policy has no `breaker:` block |
 | `AGENTSHIELD_APPROVAL_TTL_MIN` | `30` | minutes before a pending approval expires |
 | `AGENTSHIELD_INJECTION_FLAG_THRESHOLD` | `0.5` | score at which a result is flagged |
@@ -475,7 +510,7 @@ and on every push to `main`, `feature/**` and `fix/**`.
 
 ```powershell
 # backend (from backend/)
-.venv\Scripts\python -m pytest -q                       # 396 tests
+.venv\Scripts\python -m pytest -q                       # 455 tests
 .venv\Scripts\ruff check .
 .venv\Scripts\ruff format --check .
 .venv\Scripts\python -m redteam.runner --max-asr 0      # security gate: fails if any attack gets through
@@ -497,7 +532,7 @@ Modules M1 to M11 are the build plan (see
 
 | # | Module | Done | Planned |
 |---|---|---|---|
-| M1 | Mock services + demo attack | synthetic CRM, orders, tickets, inbox with 5 poisoned emails, web pages, devops tools; scripted 4-agent demo; live demo with 4 side-by-side scenarios, text scanner and reset | a real LLM agent loop driven through the gateway |
+| M1 | Mock services + demo attack | synthetic CRM, orders, tickets, inbox with poisoned emails, tickets and a web page, devops tools; scripted 4-agent demo; live demo with 4 side-by-side scenarios, text scanner and reset; playground with layer switches and 9 real-life cases | a real LLM agent loop driven through the gateway |
 | M2 | Gateway core + agent registry | `POST /v1/tools/call`, hashed keys, tiers, registry API, prod start-up checks | key rotation / revocation |
 | M3 | Policy engine | strict YAML schema, default-deny, limits, rate limits, versions, simulator | OPA/Rego comparison; token budgets; Redis for shared rate limits |
 | M4 | Injection guard | rules layer, hidden-text reveal, spotlighting, quarantine, classifier hook | fine-tuned classifier (DeBERTa / ModernBERT), Prompt Guard baseline, LLM judge for borderline scores |
@@ -505,7 +540,7 @@ Modules M1 to M11 are the build plan (see
 | M6 | Approval gate | dashboard approve / lower amount / deny, expiry, Slack webhook alerts | Slack Approve/Deny buttons |
 | M7 | Circuit breaker + kill switch | auto-freeze, manual freeze, freeze-all | |
 | M8 | Audit log + replay | SHA-256 or HMAC-SHA256 hash chain, verify endpoint, DLP redaction, session replay | external anchoring of the chain head |
-| M9 | Dashboard | 7 screens (Live demo, Overview, Session replay, Approvals, Agents & policies, Red-team, Architecture), presenter mode | screenshots, SSO instead of a shared admin token |
+| M9 | Dashboard | 8 screens (Live demo, Playground, Overview, Session replay, Approvals, Agents & policies, Red-team, Architecture), presenter mode, light / dark / system theme | screenshots, SSO instead of a shared admin token |
 | M10 | Red-team + CI | 31 attacks, 22 benign tasks, 44 injection samples, ablation runner with Held %, CI gate | AgentDojo, InjecAgent, 50+ attacks, load test |
 | M11 | MCP proxy mode | tool-description pinning | AgentShield as an MCP server in front of real MCP servers |
 | – | Packaging | Dockerfiles, Compose (verified with Docker Desktop on Windows, Postgres 16), GitHub Actions, `scripts/demo.ps1` | Alembic migrations, cloud deployment |
@@ -533,6 +568,10 @@ Modules M1 to M11 are the build plan (see
 - The dashboard uses one shared admin token (required in prod, optional in
   dev).
 - The tools are mocks. Connecting real services is future work.
+- The playground acts as any agent without its API key and the live demo
+  reset wipes the audit log. Both exist only in `dev`/`test` (never mounted
+  in `prod`); never put real data in a `dev` deployment, and keep its ports
+  on loopback or set `AGENTSHIELD_ADMIN_TOKEN`.
 - Known issue, under investigation: during a rehearsal the gateway container
   crashed once (exit code 139, a native crash) in about 12 red-team runs; it
   has not been reproduced. Docker restarts it in about 4 seconds and the
@@ -546,7 +585,7 @@ non-goals.
 
 | File | What it covers |
 |---|---|
-| [docs/demo-script.md](docs/demo-script.md) | presenting the live demo: run of show, judge questions, backup plan |
+| [docs/demo-script.md](docs/demo-script.md) | presenting the live demo and the playground: run of show, judge questions, backup plan |
 | [docs/architecture.md](docs/architecture.md) | pipeline, file pointers, module status |
 | [docs/api-contract.md](docs/api-contract.md) | every endpoint, enum and the policy YAML format |
 | [docs/threat_model.md](docs/threat_model.md) | assets, attackers, OWASP LLM mapping, residual risks |

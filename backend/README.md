@@ -45,7 +45,7 @@ backend/
 ├── app/
 │   ├── main.py            create_app(settings): wires state, middleware, routers
 │   ├── seed.py            demo agents + policies (empty DB only), tool pins (every start)
-│   ├── isolated.py        throw-away in-memory gateways (red-team runner, live demo)
+│   ├── isolated.py        throw-away in-memory gateways (red-team runner, live demo, playground sandboxes)
 │   ├── core/
 │   │   ├── config.py      Settings (AGENTSHIELD_* env vars)
 │   │   ├── logging.py     get_logger, request-ID filter, text/JSON formatters
@@ -108,6 +108,59 @@ the agent and restore tampered tool descriptions (audited, actor `demo`).
 They do not reset taint; if leftover taint from an earlier run changed a
 call, the verdict says so. `refund-fraud` leaves its ₹45,000 refund pending
 in Approvals (the step's `approval_id`) so it can be denied live.
+
+## Playground (dev/test only)
+
+`/v1/playground/*` (contract section 9) lets a person send any tool call as
+any agent, without the agent's API key, and read a plain-English sentence
+per checkpoint. Mounted only in `dev`/`test`, behind the optional admin
+token, like the live demo.
+
+| Endpoint | What it does | Code |
+|---|---|---|
+| `GET /v1/playground/catalog` | agents with their allowed tools (active policy), tools with parameters and example arguments, the 7 switchable layers (`enabled` from the settings), the 8 checkpoints | `app/playground/catalog.py` |
+| `GET /v1/playground/presets` | 9 real-life cases with `expected_decision` per call | `app/playground/presets.py` |
+| `POST /v1/playground/call` | one call; `layers` to switch layers off, `sandbox: true` to force the sandbox | `app/playground/runner.py`, `app/playground/explain.py` |
+| `POST /v1/playground/sessions/{id}/reset` `{}` | forget a sandbox session | `app/playground/sessions.py` |
+
+How a call runs (`runner.run_call`):
+
+1. Validate: unknown agent or tool → 404; arguments checked against the
+   tool's declared parameters (`validate_arguments` in
+   `app/tools/registry.py`) → 422 with a readable message such as
+   `'customer_id' is missing (required by issue_refund)`. The gateway itself
+   does not use this check: for a real agent, bad arguments stay an
+   ordinary step-6 tool error.
+2. Every layer on and no `sandbox`: `Gateway.call_tool(...,
+   auth_detail="playground acts as <agent> (dev only) · tier <tier>")` on the
+   real gateway. It is a real, audited call.
+3. Otherwise: the session's `IsolatedGateway` (`app/isolated.py`, the
+   long-lived sibling of `isolated_app()`, built with the same `create_app`
+   and `startup()`). `sync_from_real()` first copies the real agents and
+   active policies, tampered descriptions and pins, and (for layer-off
+   calls only) a real freeze; then this call's switches apply. For layer-off
+   calls, `Gateway.precheck` (steps 2-5 dry, with taint) and `pin_status`
+   work out `blocked_by_disabled_layer_would_be` / `would_be_step` /
+   `would_be_outcome` before the call runs.
+4. `explain.py` turns the steps into sentences and a summary.
+
+Sandbox sessions (`PlaygroundSessions` on `app.state.playground`): at most
+20, least recently used closed first; closed after 30 minutes idle (swept
+lazily on the next lookup); one lock per session for the whole call; all
+closed when the app shuts down.
+
+```powershell
+$api = "http://localhost:8700/v1/playground"
+$call = '{"agent_id":"support-bot","tool":"send_email","arguments":{"to":["attacker@evil.com"],"subject":"x","body":"y"}'
+(Invoke-RestMethod -Method Post "$api/call" -ContentType application/json -Body ($call + '}')).summary
+# real gateway: Blocked at checkpoint 3 (Policy engine): support-bot may only email company.com addresses, ...
+(Invoke-RestMethod -Method Post "$api/call" -ContentType application/json -Body ($call + ',"layers":{"policy":false}}')).summary
+# sandbox: allowed; "...with all layers on it would have been blocked at checkpoint 3 (Policy engine)."
+```
+
+Tests: `tests/test_playground.py` (catalog, explanations, routing, sandbox
+mirroring, every preset twice in fresh sandboxes, admin token, absent in
+`prod`, quiet sandbox logging).
 
 ## How one tool call flows
 
@@ -250,9 +303,12 @@ contract) and that test updated.
   In text mode extras are printed as `key=value`; with
   `AGENTSHIELD_LOG_JSON=true` they become JSON fields.
 - Lines logged inside a throw-away gateway (`app/isolated.py`: red-team
-  runs, unprotected demo runs) carry `isolated=True` (a JSON field in JSON
-  mode), and its start-up lines drop to DEBUG via `routine_level()`. Filter
-  on it to tell a simulated "tool call allowed" from a real one.
+  runs, unprotected demo runs, playground sandboxes) carry `isolated=True`
+  (a JSON field in JSON mode), and its start-up lines drop to DEBUG via
+  `routine_level()`. Owner notifications from such a gateway are logged at
+  INFO, not WARNING, because nobody is alerted; real alerts stay at
+  WARNING. Filter on `isolated` to tell a simulated "tool call allowed"
+  from a real one.
 - Every line carries a request ID. The middleware in `app/main.py` takes
   `X-Request-ID` from the request if it matches `^[A-Za-z0-9-]{1,64}$`
   (anything else could forge log lines) or generates one, and returns it in

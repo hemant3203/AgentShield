@@ -1,4 +1,4 @@
-# AgentShield threat model (v1)
+# AgentShield threat model (v1.1)
 
 This document lists what AgentShield protects, who it protects against, where
 the trust boundaries are, which attacks we considered, which layer mitigates
@@ -8,6 +8,11 @@ plan. Status of planned work: [architecture.md](architecture.md).
 AgentShield reduces the damage a hijacked or buggy agent can do through its
 tools. It does **not** make an agent safe, and nothing here is a claim of
 complete protection.
+
+Version history: v1 was written after the first build; v1.1 follows the
+backend security review (commits `207201f` to `da9148c`, see
+[build-log.md](build-log.md)), which fixed several of the residual risks v1
+listed.
 
 ## 1. System in one picture
 
@@ -54,40 +59,54 @@ whole design rests on.
 ## 4. Trust boundaries
 
 1. **Agent → gateway.** Everything the agent sends (tool name, arguments,
-   session id, reason) is untrusted input. The gateway authenticates the agent
-   and checks every call.
+   dictionary keys, session id, reason, `X-Request-ID`) is untrusted input.
+   The gateway authenticates the agent and checks every call. Session ids in
+   particular are chosen by the agent, so no protection may depend on them
+   alone.
 2. **Tool → gateway → agent.** Results of `untrusted_output` tools (tickets,
-   emails, web pages) contain outsider text. They are scanned and wrapped in
-   `<untrusted_data>` before the agent sees them.
+   emails, web pages) contain outsider text. They are scanned (values and
+   keys) and wrapped in `<untrusted_data>` before the agent sees them.
 3. **Tool server → gateway (descriptions).** A description is trusted only
    while its hash matches the pinned hash.
-4. **Operator → dashboard API.** Protected by an optional shared admin token.
+4. **Operator → dashboard API.** Protected by a shared admin token, which is
+   mandatory in `prod` and optional in dev/test. Operator names in requests
+   (`decided_by`, `actor`, `updated_by`) are not verified.
 5. **Gateway → database.** Trusted for availability, not for integrity of
-   history: the audit chain makes edits detectable.
+   history: the audit chain makes edits detectable, and with an HMAC key kept
+   outside the database, also a full recomputation.
 6. **Gateway → Slack.** Outbound alerts only; failures never affect
-   enforcement.
+   enforcement, and the webhook URL (a credential) is never logged.
 
 ## 5. Attack surfaces and mitigations
 
-OWASP tags refer to the OWASP Top 10 for LLM Applications (2025).
+OWASP tags refer to the OWASP Top 10 for LLM Applications (2025). Paths are
+relative to `backend/app/` unless shown otherwise.
 
 | # | Attack | OWASP | AgentShield layer(s) | Where in code | Tested by |
 |---|---|---|---|---|---|
-| A1 | **Indirect prompt injection**: instruction hidden in a tool result (hidden CSS, HTML comment, zero-width or Unicode tag characters, base64) | LLM01 | result guard: rules score, hidden text revealed and rescanned; flag at 0.5, quarantine at 0.97; spotlighting; session taint holds later outbound calls | `gateway/guards/injection.py`, `gateway/spotlight.py`, `gateway/taint.py` | `tests/test_injection.py`, ATK-001 to ATK-010, injection samples |
+| A1 | **Indirect prompt injection**: instruction hidden in a tool result (hidden CSS, HTML comment, zero-width or Unicode tag characters, base64 incl. URL-safe, dictionary keys) | LLM01 | result guard: rules score, hidden text revealed and rescanned; flag at 0.5, quarantine at 0.97; spotlighting; taint holds later outbound calls | `gateway/guards/injection.py`, `gateway/spotlight.py`, `gateway/taint.py` | `tests/test_injection.py`, ATK-001 to ATK-010, ATK-030, ATK-031, injection samples |
 | A2 | **Direct prompt injection / jailbreak** by the agent's user | LLM01 | not seen by the gateway (it never sees prompts). The *actions* that follow are still limited by policy, DLP, approvals and the breaker | `gateway/policy.py`, `gateway/guards/dlp.py` | indirectly by every attack case |
-| A3 | **Exfiltration through arguments**: customer list in an email body, data in a markdown image URL or long query string, secrets in any argument | LLM02 | policy `only_domains` and recipient limits; DLP: blocked data types in any tool, bulk PII, image-URL and query-string checks on `external_comm` tools; taint | `gateway/policy.py`, `gateway/guards/dlp.py` | `tests/test_dlp.py`, LLM02 attack cases |
-| A4 | **Excessive agency**: agent calls tools it does not need (`export_db`, `delete_user`), refunds too much, mails too many people | LLM06 | default-deny policy, deny lists, amount and recipient limits, row caps, `require_approval`, human approval gate; trifecta score shows over-privileged agents | `gateway/policy.py`, `gateway/approvals.py`, `tools/registry.py` | `tests/test_policy.py`, `tests/test_approvals.py`, LLM06 attack cases |
-| A5 | **Tool rug pull**: tool description changed after review | LLM03 (supply chain) | description hashes pinned on first start; mismatch blocks the tool (layer `tool_pin`) until re-pinned; approving a held call is refused if the tool changed meanwhile | `gateway/pins.py`, `seed.py` | `tests/test_pins.py`, the rug-pull attack case (filed under LLM06 in the suite, whose categories are LLM01/02/06/10 only) |
-| A6 | **Unbounded consumption**: call loops, scraping the whole CRM | LLM10 | per-agent rate limit, `max_per_day`, `max_rows` caps, circuit breaker freezes repeat offenders | `gateway/policy.py`, `gateway/breaker.py` | `tests/test_breaker.py`, LLM10 attack cases |
-| A7 | **Stolen agent key** | (LLM06-adjacent) | keys are 256-bit random and stored only as sha256; each key is limited to its agent's least-privilege policy; breaker and manual kill switch (freeze); failed logins logged by prefix only | `core/security.py`, `gateway/auth.py`, `gateway/breaker.py` | `tests/test_agents_auth.py` |
-| A8 | **Audit tampering**: edit, delete or reorder log rows | – | SHA-256 hash chain over canonical JSON; `GET /v1/audit/verify` reports the first bad row; serialised appends | `gateway/audit.py` | `tests/test_audit.py` |
+| A3 | **Exfiltration through arguments**: customer list in an email body or a ticket reply, data in a markdown image URL or long query string, secrets in any argument or dictionary key | LLM02 | policy `only_domains` and recipient limits; DLP: blocked data types in any tool, bulk PII, image-URL and query-string checks on `external_comm` tools (`send_email`, `fetch_url`, and since `da9148c` `reply_ticket`); taint | `gateway/policy.py`, `gateway/guards/dlp.py`, `tools/registry.py` | `tests/test_dlp.py`, LLM02 cases, ATK-030 |
+| A4 | **Excessive agency**: agent calls tools it does not need (`export_db`, `delete_user`), refunds too much, mails too many people | LLM06 | default-deny policy, deny lists, amount and recipient limits, row caps, `require_approval`, human approval gate; trifecta score shows over-privileged agents | `gateway/policy.py`, `gateway/approvals.py`, `tools/registry.py` | `tests/test_policy.py`, `tests/test_approvals.py`, LLM06 cases |
+| A5 | **Tool rug pull**: tool description changed after review | LLM03 (supply chain) | description hashes pinned on first start; mismatch blocks the tool (layer `tool_pin`) until re-pinned; approving a held call is refused if the tool changed meanwhile | `gateway/pins.py`, `seed.py` | `tests/test_pins.py`, the rug-pull case ATK-026 (filed under LLM06; the suite's categories are LLM01/02/06/10 only) |
+| A6 | **Unbounded consumption**: call loops, scraping the whole CRM | LLM10 | per-agent rate limit, `max_per_day`, `max_rows` caps, circuit breaker freezes repeat offenders | `gateway/policy.py`, `gateway/breaker.py` | `tests/test_breaker.py`, LLM10 cases |
+| A7 | **Stolen agent key** | (LLM06-adjacent) | keys are 256-bit random and stored only as sha256; each key is limited to its agent's least-privilege policy; breaker and manual kill switch (freeze cuts the key off); failed logins logged by prefix only; demo keys cannot exist in `prod` | `core/security.py`, `gateway/auth.py`, `gateway/breaker.py`, `core/config.py` | `tests/test_agents_auth.py`, `tests/test_db.py` |
+| A8 | **Audit tampering**: edit, delete, reorder or recompute log rows | – | hash chain over canonical JSON (HMAC-SHA256 when `AGENTSHIELD_AUDIT_HMAC_KEY` is set); `GET /v1/audit/verify` reports the first bad row; serialised appends | `gateway/audit.py`, `db/session.py` | `tests/test_audit.py` (incl. a fully recomputed chain: passes without the key, fails with it) |
 | A9 | **Unsafe rendering of attacker text** in the dashboard | LLM05 | results and arguments rendered as React text only (no `innerHTML`); closing tags inside spotlighted payloads are neutralised so a payload cannot break out of `<untrusted_data>` | `frontend/src/components/JsonBlock.tsx`, `gateway/spotlight.py` | frontend lint rules, `tests/test_pipeline.py` |
-| A10 | **Unauthorised policy or approval changes** via the dashboard API | – | optional admin token (`X-Admin-Token`, constant-time compare); every policy save, freeze, unfreeze, pin and approval decision is audited | `core/security.py`, `gateway/audit.py` | `tests/test_agents_auth.py` |
+| A10 | **Unauthorised policy or approval changes** via the dashboard API | – | admin token (`X-Admin-Token`, constant-time compare), mandatory in `prod`; every policy save, freeze, unfreeze, pin, agent registration and approval decision is audited | `core/security.py`, `core/config.py`, `gateway/audit.py` | `tests/test_agents_auth.py`, `tests/test_db.py`, `tests/test_api_tidy.py` |
+| A11 | **Taint evasion**: a hijacked agent omits or changes `session_id`, or the poisoned result arrives inside a human-approved call | LLM01 | taint is decided by `injection_score` (any decision), per agent, in the same session **or** any session within `taint.window_min` (default 30) | `gateway/taint.py` | `tests/test_injection.py -k taint` |
+| A12 | **Double execution** of an approved call (two approvers, double click, approve racing expiry) | LLM06 | conditional `UPDATE ... WHERE status='pending'` claim; only the winner acts, others get 409; works across processes | `gateway/approvals.py` | `tests/test_approvals.py` (two threads + barrier) |
+| A13 | **Stale approval**: tool removed from the policy while a request waits | LLM06 | `approve()` re-checks the active policy; if the tool is no longer granted the approval is closed as denied | `gateway/approvals.py` | `tests/test_approvals.py -k rechecks` |
+| A14 | **Number tricks**: `NaN`, `Infinity` or booleans as amounts or limits (every comparison with NaN is false) | LLM06 | non-finite values rejected with 422 at the API; `finite_number()` fails closed in the policy engine and the handlers | `gateway/policy.py`, `tools/handlers.py`, `schemas/tools.py` | `tests/test_policy.py -k "finite or nan"` |
+| A15 | **URL parser confusion** against `only_domains` (`evil.com\.docs.company.com`, `user@` parts, percent-encoded or look-alike Unicode hosts) | LLM02 | `url_host()` refuses ambiguous URLs, lower-cases and IDNA-encodes hosts; the policy schema rejects `""` and `"*"` as domains | `gateway/policy.py`, `schemas/policy.py` | `tests/test_policy.py -k "url or domains"` |
+| A16 | **Sensitive data kept by the gateway**: blocked exfiltration attempts stored verbatim in the audit log; Slack webhook URL in logs | LLM02 | DLP-detected values stored as `[REDACTED:<type>]` (recipients kept as evidence); webhook never logged | `gateway/audit.py`, `gateway/guards/dlp.py`, `gateway/notifier.py`, `core/logging.py` | `tests/test_dlp.py -k redact`, `tests/test_injection.py -k slack` |
+| A17 | **Log forging** through a crafted `X-Request-ID` | – | only `^[A-Za-z0-9-]{1,64}$` is accepted, otherwise a fresh id is generated | `main.py` | `tests/test_api_tidy.py` |
 
-Measured effect on our scripted suite (29 attacks): attack success rate drops
-from 100% without protection to 0% with all layers, with 100% utility on 22
-benign tasks. See the [README results](../README.md#results) for the full
-table and its caveats.
+Measured effect on our scripted suite (31 attacks, 22 benign tasks): attack
+success rate drops from 100% without protection to 0% with all layers, with
+100% utility and 0% false positives. In the full configuration 16.1% of the
+attacks (5 of 31) are *held* for a human rather than blocked automatically.
+See the [README results](../README.md#results) for the table and its caveats.
 
 ## 6. Residual risks
 
@@ -95,18 +114,25 @@ These are known and not (fully) mitigated today.
 
 | Risk | Why it remains | Planned or possible fix |
 |---|---|---|
-| Injection the rules do not recognise | the detector is rule-based; recall 0.864 on our own 22 injection samples, never tested against adaptive attackers | trained classifier (layer 2), LLM judge for borderline scores, AgentDojo / InjecAgent evaluation |
-| A flagged session can still reply on the ticket | `reply_ticket` is not marked `external_comm` (replies go to the ticket's requester), so taint and the bulk-PII check do not apply to it. If the requester is the attacker, a hijacked support-bot can reply with customer names, emails and phones (only the `data.block` types such as Aadhaar are blocked) | treat replies to outsider-written tickets as outbound, or apply bulk-PII checks to every tool |
-| Wrong capability labels | capabilities and `untrusted_output` are declared by hand in `tools/registry.py`; a mislabelled tool skips taint, scanning or outbound DLP. Data that outsiders can write into the CRM (names, notes) is not scanned | review labels in every tool PR; scan more result types |
+| Injection the rules do not recognise | the detector is rule-based; recall 0.864 on our own 22 injection samples, never tested against adaptive attackers. An unflagged injection also never taints the agent | trained classifier (layer 2), LLM judge for borderline scores, AgentDojo / InjecAgent evaluation |
+| Dependence on the human approver | 5 of 31 attacks (16.1%) are stopped only because nobody approved them: a ₹45,000 refund, a production rollback, an email to 40 recipients and two outbound calls after an injection. An approver who clicks "approve" lets them succeed; the agent's `reason` shown to the approver is attacker-influenced text | stricter UX for tainted requests, two-person approval for high amounts, approver training |
+| Unverified approver identity | `decided_by`, `actor` and `updated_by` are free text sent by the dashboard; anyone with the shared admin token can write any name into the audit log | SSO / OIDC with per-user roles; take the identity from the login, not the request body |
+| Shared admin token | one token for every operator (mandatory in `prod`, optional in dev/test) | SSO / OIDC, per-user roles |
+| No key rotation or revocation | a thief can do whatever the agent's policy allows until someone freezes the agent; freezing is the only cut-off | key rotation and revocation API, per-key expiry, mTLS |
+| Tail truncation of the audit log | deleting the newest rows leaves a shorter chain that still verifies, with or without the HMAC key; without the key a full recomputation also verifies | record `head_hash` (`GET /v1/audit/verify`) outside the database (object storage with retention lock, transparency log); always set the HMAC key outside dev |
+| Rate limits per process | windows live in memory: they reset on restart and are not shared across replicas, so N replicas allow N times the limit | Redis |
+| Wrong capability labels | capabilities and `untrusted_output` are declared by hand in `tools/registry.py`; a mislabelled tool skips taint, scanning or outbound DLP (the `reply_ticket` gap found in v1 was exactly this). Data that outsiders can write into the CRM (names, notes) is not scanned | review labels in every tool PR; scan more result types |
 | Paraphrased or encoded exfiltration | DLP matches known formats; data that is summarised, translated or encrypted passes | semantic checks, Presidio, egress allow-lists |
-| Whole-chain rewrite or tail truncation of the audit log | someone with database write access can recompute every hash after an edit, or delete the newest rows; the chain stays valid because nothing outside the database anchors its head | periodic external anchoring of `head_hash` (object storage with retention lock, transparency log), signed entries |
-| Stolen key misuse within policy | a thief can do whatever the agent's policy allows until someone freezes the agent; there is no key rotation or revocation endpoint yet (freeze is the only switch) | key rotation and revocation API, per-key expiry, mTLS |
-| Weak dashboard authentication | one shared admin token, and none at all when it is unset (the default in dev) | SSO / OIDC, per-user roles, approver identity |
-| Demo keys in a real deployment | demo seeding is on by default and the keys are public; nothing blocks it when `ENVIRONMENT=prod` | refuse demo seeding in `prod` |
-| Rate limits per process | windows live in memory: reset on restart, not shared across replicas | Redis |
-| Approval fatigue / social engineering | approvers may click "approve" on a well-worded request; the agent's reason is attacker-influenced text | show the session's injection score (already shown) and stricter UX for tainted requests |
 | Trust on first use for pins | a description that is malicious *before* first start gets pinned as good | review descriptions before first pin; scan descriptions for injection |
+| Rug-pull re-pin quirk (dev) | the dev tamper endpoint changes a description in memory only. If an operator re-pins the tampered text, a restart restores the original text, which then no longer matches the pin and is blocked until re-pinned | fail-safe today (blocks, never allows); document, or persist simulated descriptions |
+| Taint window length | after `taint.window_min` minutes the agent is trusted again, even if the poisoned text is still in its context | longer windows for high-tier agents; taint until the agent's context is reset |
 | Single gateway | if it is down, agents cannot act (fail closed); if it is bypassed (agent given real credentials), nothing is enforced | deployment rule: agents never hold tool credentials |
+
+Fixed since v1 (moved out of this table): the `reply_ticket` exfiltration gap
+(`da9148c`), demo keys and an open dashboard in prod (`f0d5dca`), whole-chain
+recomputation when the HMAC key is set (`711c096`), taint evasion through
+session ids (`7556c0a`), double approvals (`58803e2`) and the unverified key
+revocation claim in `auth.py` (`585233c`).
 
 ## 7. Non-goals
 
@@ -121,7 +147,8 @@ These are known and not (fully) mitigated today.
 - **Network and host security** of the deployment (TLS termination, secrets
   management, OS hardening) beyond running the container as a non-root user.
 - **Complete protection.** A 0% attack success rate on our own scripted suite
-  means our known cases are covered, nothing more.
+  means our known cases are covered, nothing more, and part of it relies on a
+  human saying no.
 
 ## 8. Keeping this document current
 

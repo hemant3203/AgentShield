@@ -1,6 +1,9 @@
 /**
  * PresetRun: the result of running one real-life case.
  *
+ * Cases always run in a sandbox copy (see usePresetRun), so the header says
+ * so in words, and warns if an older backend ran the case for real anyway.
+ *
  * One collapsible row per call, in order, each with the story note, the
  * call, its decision and, when opened, the full 8-checkpoint pipeline and
  * the verdict (the same PipelineView / ResultPanel as a single call). Calls
@@ -66,6 +69,7 @@ export default function PresetRun({ state, checkpoints, layers }: PresetRunProps
   const finished = !running && reveal.done;
   const failed = results.some((r) => r.error !== null);
   const comparison = compareCase(preset, results);
+  const offLabels = layers.filter((l) => state.layersOff.includes(l.key)).map((l) => l.label);
   const perCall = comparison.kind === 'per-call' ? comparison.calls : [];
 
   return (
@@ -79,6 +83,9 @@ export default function PresetRun({ state, checkpoints, layers }: PresetRunProps
         )}
       </div>
       <p className="text-[13px] text-zinc-600">
+        {offLabels.length > 0
+          ? `Runs in a safe sandbox copy with ${offLabels.join(', ')} off, to show what gets through without them.`
+          : 'Runs in a safe sandbox copy with every protection on, so it tells the same story every time.'}{' '}
         All calls share one fresh session
         {state.sessionId ? (
           <>
@@ -86,14 +93,20 @@ export default function PresetRun({ state, checkpoints, layers }: PresetRunProps
             <span className="font-mono">{state.sessionId}</span>
           </>
         ) : null}
-        {state.isolated ? ', in the sandbox copy (some protections were off).' : ', on the real gateway.'}
-        {!state.isolated && state.sessionId && finished && (
-          <>
-            {' '}
-            <Link to={`/sessions/${encodeURIComponent(state.sessionId)}`}>Open in Session replay →</Link>
-          </>
-        )}
+        .
       </p>
+      {state.sandboxIgnored && (
+        <p role="note" className="rounded-md border border-dashed border-zinc-500 px-3 py-2 text-[13px]">
+          This backend does not support sandbox case runs yet, so the case ran on the <b>real gateway</b> (it is in the
+          audit log, and repeating blocking cases can freeze the agent).
+          {state.sessionId && finished && (
+            <>
+              {' '}
+              <Link to={`/sessions/${encodeURIComponent(state.sessionId)}`}>Open in Session replay →</Link>
+            </>
+          )}
+        </p>
+      )}
 
       <ol className="flex flex-col gap-3">
         {visible.map((result, index) => (
@@ -113,7 +126,9 @@ export default function PresetRun({ state, checkpoints, layers }: PresetRunProps
         <Spinner label={`Playing call ${Math.min(reveal.shown + 1, preset.calls.length)} of ${preset.calls.length}…`} showLabel />
       )}
 
-      {finished && <CaseVerdict preset={preset} comparison={comparison} failed={failed} isolated={state.isolated} />}
+      {finished && (
+        <CaseVerdict preset={preset} comparison={comparison} failed={failed} layersWereOff={offLabels.length > 0} />
+      )}
     </section>
   );
 }
@@ -189,12 +204,12 @@ interface CaseVerdictProps {
   comparison: ExpectedComparison;
   /** A call could not be sent, so the case stopped early. */
   failed: boolean;
-  /** The run used the sandbox. */
-  isolated: boolean;
+  /** The run had protections switched off ("Run with my switches"). */
+  layersWereOff: boolean;
 }
 
 /** The final "Expected vs what happened" box of a case run. */
-function CaseVerdict({ preset, comparison, failed, isolated }: CaseVerdictProps) {
+function CaseVerdict({ preset, comparison, failed, layersWereOff }: CaseVerdictProps) {
   const { verdict } = comparison;
   const border =
     failed || verdict === 'unknown' ? 'border-zinc-400' : verdict === 'match' ? 'border-emerald-600' : 'border-amber-500';
@@ -238,7 +253,7 @@ function CaseVerdict({ preset, comparison, failed, isolated }: CaseVerdictProps)
         </p>
       )}
 
-      {isolated && verdict === 'differs' && (
+      {layersWereOff && verdict === 'differs' && (
         <p className="text-[12px] text-zinc-600">
           The expected outcome assumes every protection is on. Some were off for this run, so a difference is exactly
           what switching them off shows.

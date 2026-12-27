@@ -144,10 +144,17 @@ function Workspace({ catalog, onCatalogStale }: WorkspaceProps) {
     setLayers((prev) => ({ ...prev, [key]: on }));
   }, []);
 
-  const onRunPreset = async (preset: PlaygroundPreset) => {
-    await presetRun.run(preset, layers);
+  /**
+   * Cases run in the sandbox: with every protection on by default, or with
+   * the page's switches ("Run with my switches"). The catalog is refreshed
+   * afterwards only in case an older backend ignored `sandbox` and ran the
+   * case for real (which can freeze an agent).
+   */
+  const onRunPreset = async (preset: PlaygroundPreset, withSwitches: boolean) => {
+    await presetRun.run(preset, withSwitches ? layers : undefined);
     void onCatalogStale();
   };
+  const offLabels = catalog.layers.filter((l) => layers[l.key] === false).map((l) => l.label);
 
   const onLoadPreset = (preset: PlaygroundPreset) => {
     const first = preset.calls[0];
@@ -188,7 +195,10 @@ function Workspace({ catalog, onCatalogStale }: WorkspaceProps) {
             </Card>
           </div>
 
-          <Card title="Protections" description="Each switch is one layer of the gateway. Turn one off and send the same call again.">
+          <Card
+            title="Protections"
+            description="Each switch is one layer of the gateway. Turn one off and send the same call again. The switches apply to the calls you build above; real-life cases below run with every protection on unless you pick “Run with my switches”."
+          >
             <LayerSwitches
               layers={catalog.layers}
               state={layers}
@@ -231,7 +241,7 @@ function Workspace({ catalog, onCatalogStale }: WorkspaceProps) {
 
       <Card
         title="Real-life cases"
-        description="Attacks that happen to real companies, one click each. Each case runs its calls in order in a fresh session, with the protections as set above."
+        description="Attacks that happen to real companies, one click each. Each case runs its calls in order in a fresh session, in a safe sandbox copy with every protection on, so it tells the same story every time and never touches the real agents."
       >
         {presets.loading ? (
           <Spinner label="Loading real-life cases…" showLabel />
@@ -247,7 +257,9 @@ function Workspace({ catalog, onCatalogStale }: WorkspaceProps) {
               presets={presets.data}
               activeId={presetRun.state.preset?.id ?? null}
               running={presetRun.state.running}
-              onRun={(preset) => void onRunPreset(preset)}
+              offLabels={offLabels}
+              onRun={(preset) => void onRunPreset(preset, false)}
+              onRunWithSwitches={(preset) => void onRunPreset(preset, true)}
               onLoad={onLoadPreset}
             />
             <PresetRun state={presetRun.state} checkpoints={catalog.checkpoints} layers={catalog.layers} />

@@ -80,8 +80,10 @@ export default function ResultPanel({ response, layers, onTurnLayerOn, compact =
       <p className="text-[13px] text-zinc-700">
         {response.isolated ? (
           <>
-            Ran in the <b>sandbox copy</b> with {disabledLabels.length > 0 ? disabledLabels.join(', ') : 'some protections'}{' '}
-            off. Nothing was written to the real audit log.
+            Ran in the <b>sandbox copy</b>{' '}
+            {/* Real-life cases run in the sandbox with every protection on (`sandbox: true`). */}
+            {disabledLabels.length > 0 ? `with ${disabledLabels.join(', ')} off` : 'with every protection on'}. Nothing
+            was written to the real audit log.
           </>
         ) : (
           <>

@@ -5,8 +5,10 @@
  * Each card tells the audience why the case matters (category, OWASP tag,
  * one real-world sentence) and what should happen with all protections on,
  * before anything runs, so the result can be judged against a promise made
- * up front. "Run case" plays its calls; "Load into editor" puts the first
- * call into the form to tweak it by hand.
+ * up front. "Run case" plays its calls in a sandbox copy with every
+ * protection on; when some switches are off, "Run with my switches" plays
+ * them with those layers off, to show what each layer stops. "Load into
+ * editor" puts the first call into the form to tweak it by hand.
  *
  * Preset texts come from the backend and may quote attacker content, so
  * they are rendered as React text only.
@@ -22,11 +24,22 @@ interface PresetListProps {
   /** The case being run or shown below, if any. */
   activeId: string | null;
   running: boolean;
+  /** Labels of the layers switched off on the page (empty = all on: no second button). */
+  offLabels: string[];
   onRun: (preset: PlaygroundPreset) => void;
+  onRunWithSwitches: (preset: PlaygroundPreset) => void;
   onLoad: (preset: PlaygroundPreset) => void;
 }
 
-export default function PresetList({ presets, activeId, running, onRun, onLoad }: PresetListProps) {
+export default function PresetList({
+  presets,
+  activeId,
+  running,
+  offLabels,
+  onRun,
+  onRunWithSwitches,
+  onLoad,
+}: PresetListProps) {
   return (
     <ul className="grid gap-4 md:grid-cols-2 2xl:grid-cols-3">
       {presets.map((preset) => {
@@ -70,6 +83,16 @@ export default function PresetList({ presets, activeId, running, onRun, onLoad }
               >
                 {running && active ? 'Running…' : 'Run case'}
               </Button>
+              {offLabels.length > 0 && (
+                <Button
+                  size="sm"
+                  disabled={running || preset.calls.length === 0}
+                  title={`Runs with ${offLabels.join(', ')} off`}
+                  onClick={() => onRunWithSwitches(preset)}
+                >
+                  Run with my switches ({offLabels.length} off)
+                </Button>
+              )}
               <Button size="sm" disabled={!first} onClick={() => onLoad(preset)}>
                 Load into editor
               </Button>

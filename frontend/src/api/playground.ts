@@ -59,6 +59,8 @@ export function sendPlaygroundCall(call: PlaygroundCallRequest, signal?: AbortSi
     arguments: call.arguments,
     session_id: call.session_id,
     layers: call.layers ? offLayersOnly(call.layers) : undefined,
+    // Only sent when asked for, so single calls stay byte-identical to before.
+    sandbox: call.sandbox ? true : undefined,
   } satisfies PlaygroundCallRequest;
   return request<PlaygroundCallResponse>('/v1/playground/call', { method: 'POST', body, signal });
 }

@@ -632,6 +632,13 @@ export interface PlaygroundCallRequest {
   session_id?: string;
   /** Omit, or leave keys out, for "on". Any `false` runs the call in an isolated sandbox. */
   layers?: PlaygroundLayerSwitches;
+  /**
+   * Force the isolated sandbox even with every layer on (real-life cases
+   * use it so they are repeatable and never freeze a real agent). Being
+   * added to the backend: an older backend ignores it and runs on the real
+   * gateway, which the response's `isolated: false` reveals.
+   */
+  sandbox?: boolean;
 }
 
 /** Plain-English explanation of one step of a playground call. */

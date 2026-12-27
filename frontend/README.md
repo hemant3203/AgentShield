@@ -187,7 +187,9 @@ What is on the screen:
    sentence. With any switch off the banner says "Some protections are
    off: this call runs in a safe sandbox copy, the real system is not
    affected." (the backend runs such calls in an isolated gateway and
-   never writes them to the real audit log).
+   never writes them to the real audit log). The switches apply to the
+   calls built in the form; real-life cases use them only on request
+   (see 6).
 4. **What happened** (right): the 8 checkpoints as cards on a vertical
    line, revealed one by one (700 ms apart; "Show all";
    `prefers-reduced-motion` shows them at once). Each card: number, name,
@@ -207,8 +209,15 @@ What is on the screen:
 5. **This session's calls** (right): newest first with decision badge and
    a "sandbox" tag; click one to see it again (no animation).
 6. **Real-life cases** (bottom): one card per preset (category, OWASP
-   tag, real-world sentence, expected outcome). "Run case" plays its calls
-   in order in a fresh session with the current switches; each call is a
+   tag, real-world sentence, expected outcome, expected decision per
+   call). "Run case" plays its calls in order in a fresh session in a
+   **sandbox copy with every protection on** (`sandbox: true`), so a case
+   tells the same story every time and rehearsing it can never freeze a
+   real agent (running the blocking cases twice on the real gateway trips
+   support-bot's circuit breaker). When some switches are off, "Run with
+   my switches" plays the case in the sandbox with those layers off, to
+   show what they would have stopped. If an older backend ignores
+   `sandbox` and runs the case for real, the run says so. Each call is a
    collapsible row with its full pipeline (blocked / flagged / held rows
    start open). Each row says what was expected for that call (✓ / ✗,
    from the preset's `calls[].expected_decision`), and the run ends with
@@ -222,8 +231,9 @@ A suggested live script: send the example `send_email` (allowed), change
 `to` to `attacker@evil.com` (blocked at checkpoint 3), switch the policy
 engine off and send again (sandbox: "would have been blocked at
 checkpoint 3"), turn it back on from the callout, then run the "Fake
-supplier invoice" case. Real-gateway calls show up in Session replay and
-Approvals like any other agent traffic.
+supplier invoice" case (sandbox, all protections on). Real-gateway calls
+from the form show up in Session replay and Approvals like any other agent
+traffic; case runs do not.
 
 Code: `src/pages/PlaygroundPage.tsx`, `src/components/playground/`,
 `src/hooks/useCallDraft.ts` (form state, form <-> JSON),

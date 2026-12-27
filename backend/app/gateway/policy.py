@@ -157,6 +157,11 @@ class SlidingWindowRateLimiter:
             hits = self._prune(key, self._clock())
             return len(hits) < limit, len(hits)
 
+    def reset(self) -> None:
+        """Forget every recorded call (demo reset); window and clock are kept."""
+        with self._lock:
+            self._hits.clear()
+
 
 # ---------------------------------------------------------------------------
 # Evaluation

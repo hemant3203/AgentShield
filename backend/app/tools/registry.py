@@ -179,6 +179,12 @@ class ToolRegistry:
         logger.warning("simulating a rug pull: tool description changed", extra={"tool": name})
         return self.set_description(name, spec.description + TAMPER_SUFFIX)
 
+    def pristine(self) -> ToolRegistry:
+        """A separate registry with the original descriptions (this one is untouched)."""
+        return ToolRegistry(
+            replace(spec, description=self._original[name]) for name, spec in self._specs.items()
+        )
+
     def is_modified(self, name: str) -> bool:
         """True if the description differs from the one the registry was built with."""
         return self._specs[name].description != self._original[name]

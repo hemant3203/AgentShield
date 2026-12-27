@@ -10,9 +10,14 @@ touches:
   their policies and the tool pins are seeded again, and the new audit
   chain's first entry (from the genesis hash) is ``admin.demo_reset``.
   Either all of that is committed or none of it.
-* in memory: tampered tool descriptions, the mock world (outbox, refunds,
-  deletions, exports...) and the rate-limit windows. These objects are
-  reset *in place* because the app state and the gateway share them.
+* in memory, **only after that commit succeeded**: tampered tool
+  descriptions, the mock world (outbox, refunds, deletions, exports...)
+  and the rate-limit windows. If the database part fails, memory is left
+  exactly as it was, so memory and database never disagree. The pins are
+  computed from the original descriptions (``registry.pristine()``)
+  without touching the live registry first. All three objects are reset
+  in place (same objects, fresh contents) because the app state, the
+  gateway and its policy engine share them.
 
 Deleting audit rows is normally exactly what the hash chain exists to
 detect. Here it is a deliberate, dev-only wipe that starts a new chain, so
@@ -31,7 +36,6 @@ from app.db.models import Agent, Approval, AuditEntry, PolicyVersion, ToolPin
 from app.demo.runner import DEMO_ACTOR, exclusive_demo
 from app.gateway.audit import chain_locked, record_admin_event
 from app.gateway.pipeline import Gateway
-from app.gateway.policy import SlidingWindowRateLimiter
 from app.seed import ensure_tool_pins, seed_demo_data
 from app.tools.mock_data import reset_world
 
@@ -53,13 +57,8 @@ def reset_demo(db: Session, *, gateway: Gateway, policies_dir: Path) -> int:
 
 
 def _reset(db: Session, *, gateway: Gateway, policies_dir: Path) -> int:
-    # In-memory first: the pins seeded below must hash the original
-    # descriptions, not tampered ones.
-    restored = sorted(
-        n for n in gateway.registry.names() if gateway.registry.restore_description(n)
-    )
-    reset_world(gateway.world)
-    gateway.policy_engine.rate_limiter = SlidingWindowRateLimiter()
+    registry = gateway.registry
+    tampered = sorted(n for n in registry.names() if registry.is_modified(n))
 
     try:
         # Hold the audit chain for the whole transaction, in the same lock
@@ -69,23 +68,30 @@ def _reset(db: Session, *, gateway: Gateway, policies_dir: Path) -> int:
             for model in _WIPE_ORDER:
                 db.execute(delete(model))
             seed_demo_data(db, policies_dir, commit=False)
-            ensure_tool_pins(db, gateway.registry, actor=DEMO_ACTOR, commit=False)
+            # Pin the reviewed descriptions, not the (still tampered) live ones.
+            ensure_tool_pins(db, registry.pristine(), actor=DEMO_ACTOR, commit=False)
             # Appending commits the whole transaction (wipe + seed + pins + entry).
             record_admin_event(
                 db,
                 "demo_reset",
                 actor=DEMO_ACTOR,
                 reasons=["Demo state reset: audit log, approvals, policies, agents and pins wiped"],
-                details={"restored_tools": restored},
+                details={"restored_tools": tampered},
             )
     except Exception:
         db.rollback()
-        logger.exception("demo reset failed, database left unchanged")
+        logger.exception("demo reset failed, database and memory left unchanged")
         raise
+
+    # Committed: now bring memory in line with the new database state.
+    for name in tampered:
+        registry.restore_description(name)
+    reset_world(gateway.world)
+    gateway.policy_engine.rate_limiter.reset()
 
     agents = db.scalar(select(func.count(Agent.id))) or 0
     logger.warning(
         "demo reset: audit log, approvals, policies, agents and tool pins wiped and re-seeded",
-        extra={"agents": agents, "restored_tools": len(restored)},
+        extra={"agents": agents, "restored_tools": len(tampered)},
     )
     return agents

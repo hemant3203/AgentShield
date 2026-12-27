@@ -265,6 +265,7 @@ def test_reset_wipes_everything_and_starts_a_new_chain(client, app, db, call_too
     policy = client.get("/v1/agents/support-bot/policy").json()
     client.put("/v1/agents/support-bot/policy", json={"yaml": policy["yaml"], "updated_by": "x"})
     world, registry = app.state.world, app.state.registry
+    limiter_before = app.state.gateway.policy_engine.rate_limiter
 
     assert _reset(app) == 4
 
@@ -283,7 +284,9 @@ def test_reset_wipes_everything_and_starts_a_new_chain(client, app, db, call_too
     assert app.state.world is world and app.state.gateway.world is world
     assert app.state.registry is registry and not registry.is_modified("send_email")
     assert world.outbox == [] and world.deleted_customers == []
-    assert app.state.gateway.policy_engine.rate_limiter._hits == {}
+    limiter = app.state.gateway.policy_engine.rate_limiter
+    assert limiter is limiter_before and limiter.window_s == 60.0  # reset, not replaced
+    assert limiter.peek("support-bot", 60) == (True, 0)
 
 
 def test_demo_works_after_reset(client, app):
@@ -498,3 +501,33 @@ def test_rogue_agent_still_trips_after_a_breaker_reset(client, app):
     _run(app, "rogue-agent", protected=True)
     again = _run(app, "rogue-agent", protected=True)  # unfreeze + reset, then 5 new blocks
     assert [s.layer for s in again.steps] == ["policy"] * 5 + ["breaker"]
+
+
+def test_failed_reset_leaves_memory_and_database_unchanged(client, app, db, monkeypatch):
+    """Regression: memory was reset before the transaction, so a failed
+    commit left a fresh world next to the old database."""
+    from app.demo import reset as reset_module
+
+    _run(app, "rogue-agent", protected=True)  # frozen agent + audit entries
+    client.post("/v1/dev/tools/send_email/tamper")
+    app.state.world.outbox.append({"to": ["x@company.com"], "subject": "s", "body": "b"})
+    limiter = app.state.gateway.policy_engine.rate_limiter
+    limiter.hit("support-bot", 60)
+    entries_before = _audit_count(db)
+
+    def broken_seed(*_args, **_kwargs):
+        raise RuntimeError("database went away")
+
+    monkeypatch.setattr(reset_module, "seed_demo_data", broken_seed)
+    with pytest.raises(RuntimeError):
+        _reset(app)
+
+    db.expire_all()
+    assert _audit_count(db) == entries_before
+    assert db.get(Agent, "devops-agent").status == "frozen"
+    assert app.state.registry.is_modified("send_email")
+    assert len(app.state.world.outbox) == 1
+    assert limiter.peek("support-bot", 60) == (True, 1)
+    # The demo lock was released: a working reset afterwards succeeds.
+    monkeypatch.undo()
+    assert _reset(app) == 4

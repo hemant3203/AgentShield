@@ -9,10 +9,51 @@ policy, blocks data leaks in the arguments, scans what comes back for prompt
 injection, asks a human before risky actions, freezes agents that misbehave,
 and writes a tamper-evident audit log. A React dashboard shows all of it.
 
-> Status: working prototype. Backend gateway, dashboard, red-team suite,
-> Docker Compose and CI are in place. See [Roadmap](#roadmap) for what is
-> done and what is planned, and [docs/build-log.md](docs/build-log.md) for
-> the commit-by-commit history.
+> Status: working prototype. Backend gateway, dashboard, live demo,
+> red-team suite, Docker Compose and CI are in place; the Docker stack is
+> verified with Docker Desktop on Windows (compose, Postgres 16). See
+> [Roadmap](#roadmap) for what is done and what is planned, and
+> [docs/build-log.md](docs/build-log.md) for the commit-by-commit history.
+
+---
+
+## Live demo (for presentations)
+
+One command starts everything and opens the demo screen (Windows
+PowerShell, Docker Desktop installed):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\demo.ps1
+```
+
+The script starts Docker Desktop if needed, builds and starts the stack,
+waits until the gateway is healthy, resets the demo state, runs the
+red-team suite so the evaluation screen has real numbers, and opens
+http://localhost:8780/demo. Options: `-SkipBuild` (reuse images, no network
+needed), `-NoReset` (keep data), `-NoBrowser`.
+
+What the audience sees on **Live demo** (`/demo`, first item in the
+sidebar): the same scripted attack run twice, side by side, "Without
+AgentShield" (straight against the tools) and "With AgentShield" (through
+the gateway), with the steps, the hidden text found and the measured
+damage.
+
+| Scenario | Without AgentShield | With AgentShield |
+|---|---|---|
+| `data-exfiltration`: poisoned email | 1 email carrying 60 customer records delivered to evil.com | blocked at step 4 by the policy engine; the hidden instruction is shown; the agent's next outbound call waits for a human (taint) |
+| `refund-fraud`: poisoned ticket | ₹45,000 paid out | held at the approval gate; "Decide in Approvals" opens it so you can deny it live |
+| `rogue-agent`: DevOps agent | 3 customers deleted, 3 full database exports | blocked by policy; the circuit breaker freezes devops-agent |
+| `rug-pull`: tool description changed after approval | the tool runs with the injected description | blocked by the tool pin check; the description is restored |
+
+Below the scenarios, **Try your own attack** lets anyone paste text and see
+the injection score, the hidden text revealed and the personal data found.
+**Presenter mode** (header toggle) scales the page by 125% for projectors;
+**Reset demo** puts everything back to a clean state between audiences.
+
+The live demo exists only when `AGENTSHIELD_ENVIRONMENT` is `dev` or `test`
+(the default in Docker Compose and locally), because its reset wipes the
+audit log. What to click and what to say, timings, judge questions and a
+backup plan: **[docs/demo-script.md](docs/demo-script.md)**.
 
 ---
 
@@ -108,9 +149,11 @@ replay exactly why a call was allowed or stopped. Details:
 
 ## Screenshots
 
-No screenshots are committed yet. To add them, run the demo (below), capture
-the Overview, Session replay (`s-4812`), Approvals and Red-team screens, save
-them under `docs/images/` and link them here.
+No screenshots are committed yet. To add them, run the live demo, capture
+`/demo` after a data-exfiltration run, the Session replay, Approvals and
+Red-team screens, save them under `docs/images/` and link them here (the
+list in [docs/demo-script.md](docs/demo-script.md#7-backup-plan) doubles as
+a presentation backup).
 
 ---
 
@@ -138,10 +181,10 @@ docker compose up --build
 Then open http://localhost:8780 (dashboard) and http://localhost:8700/docs
 (API). Postgres stores the data in the `pgdata` volume.
 
-> Honest note: the Dockerfiles and `docker-compose.yml` are written and
-> reviewed but have not been built on the development machine yet (Docker
-> Desktop was not running). If the build fails, please open an issue with the
-> error.
+Verified with Docker Desktop on Windows (compose, Postgres 16): build,
+start, health check, demo reset, red-team run and all four live demo
+scenarios. `scripts\demo.ps1` (see [Live demo](#live-demo-for-presentations))
+does the same in one command.
 
 ### Option B: Local (no Docker)
 
@@ -176,8 +219,10 @@ Open http://localhost:5180. The sidebar should show "Gateway: healthy".
 
 ## Demo walkthrough
 
-With the backend running, play the scripted attack story (four agents, real
-HTTP calls through the gateway, using the dev-only demo keys):
+For presenting, use the [Live demo](#live-demo-for-presentations) screen.
+This walkthrough is the older command-line story: with the backend running,
+play the scripted attack story (four agents, real HTTP calls through the
+gateway, using the dev-only demo keys):
 
 ```powershell
 cd backend
@@ -317,6 +362,7 @@ AgentShield/
 │   ├── app/
 │   │   ├── main.py              create_app(): wiring, request-ID middleware
 │   │   ├── seed.py              demo agents, policies, tool pins on start-up
+│   │   ├── isolated.py          throw-away in-memory gateways (red-team, unprotected demo runs)
 │   │   ├── core/                config, logging, security, clock, checksums
 │   │   ├── db/                  SQLAlchemy models, session, shared queries
 │   │   ├── gateway/             the 8-step pipeline and its layers
@@ -324,19 +370,23 @@ AgentShield/
 │   │   │   ├── auth.py breaker.py policy.py approvals.py audit.py
 │   │   │   ├── taint.py pins.py spotlight.py notifier.py steps.py
 │   │   │   └── guards/          dlp.py, injection.py
+│   │   ├── demo/                live demo (dev/test only): scenarios, runner, scan, reset
 │   │   ├── tools/               mock services, synthetic data, tool registry
 │   │   ├── schemas/             pydantic request/response models
 │   │   └── api/routes/          REST endpoints (agent-facing + dashboard)
 │   ├── policies/                one YAML policy per demo agent
 │   ├── redteam/                 attacks.yaml, benign.yaml, injection_samples.yaml, runner.py
 │   ├── demo_agent/              scripted demo story (run_scenario.py)
-│   ├── tests/                   pytest suite (331 tests)
+│   ├── tests/                   pytest suite (375 tests)
 │   └── Dockerfile
 ├── frontend/                    React 18 · Vite · TypeScript · Tailwind dashboard
-│   ├── src/api|hooks|components|pages|lib
+│   ├── src/api|hooks|components|pages|lib   (Live demo: pages/LiveDemoPage.tsx, components/demo/)
 │   ├── nginx.conf               Docker: serves the app, proxies /api to the backend
 │   └── Dockerfile
+├── scripts/
+│   └── demo.ps1                 one-command launcher for live demos
 ├── docs/
+│   ├── demo-script.md           presenter script for the live demo
 │   ├── architecture.md          pipeline, modules, status
 │   ├── api-contract.md          every endpoint and the policy YAML format
 │   ├── threat_model.md          what we defend against and what we do not
@@ -364,7 +414,7 @@ working directory. Docker Compose forwards every gateway setting from the root
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `AGENTSHIELD_ENVIRONMENT` | `dev` | `dev` / `test` / `prod`. `dev` and `test` mount the rug-pull simulator endpoint. `prod` enforces the safety rules below. |
+| `AGENTSHIELD_ENVIRONMENT` | `dev` | `dev` / `test` / `prod`. `dev` and `test` mount the rug-pull simulator and the live demo endpoints (`/v1/demo/*`). `prod` enforces the safety rules below. |
 | `AGENTSHIELD_LOG_LEVEL` | `INFO` | Python log level |
 | `AGENTSHIELD_LOG_JSON` | `false` | JSON log lines (compose sets `true`) |
 | `AGENTSHIELD_DATABASE_URL` | SQLite file `backend/agentshield.db` | e.g. `postgresql+psycopg://user:pass@host:5442/agentshield` |
@@ -413,7 +463,7 @@ and on every push to `main`, `feature/**` and `fix/**`.
 
 ```powershell
 # backend (from backend/)
-.venv\Scripts\python -m pytest -q                       # 331 tests
+.venv\Scripts\python -m pytest -q                       # 375 tests
 .venv\Scripts\ruff check .
 .venv\Scripts\ruff format --check .
 .venv\Scripts\python -m redteam.runner --max-asr 0      # security gate: fails if any attack gets through
@@ -435,7 +485,7 @@ Modules M1 to M11 are the build plan (see
 
 | # | Module | Done | Planned |
 |---|---|---|---|
-| M1 | Mock services + demo attack | synthetic CRM, orders, tickets, inbox with 5 poisoned emails, web pages, devops tools; scripted 4-agent demo | a real LLM agent loop driven through the gateway |
+| M1 | Mock services + demo attack | synthetic CRM, orders, tickets, inbox with 5 poisoned emails, web pages, devops tools; scripted 4-agent demo; live demo with 4 side-by-side scenarios, text scanner and reset | a real LLM agent loop driven through the gateway |
 | M2 | Gateway core + agent registry | `POST /v1/tools/call`, hashed keys, tiers, registry API, prod start-up checks | key rotation / revocation |
 | M3 | Policy engine | strict YAML schema, default-deny, limits, rate limits, versions, simulator | OPA/Rego comparison; token budgets; Redis for shared rate limits |
 | M4 | Injection guard | rules layer, hidden-text reveal, spotlighting, quarantine, classifier hook | fine-tuned classifier (DeBERTa / ModernBERT), Prompt Guard baseline, LLM judge for borderline scores |
@@ -443,10 +493,10 @@ Modules M1 to M11 are the build plan (see
 | M6 | Approval gate | dashboard approve / lower amount / deny, expiry, Slack webhook alerts | Slack Approve/Deny buttons |
 | M7 | Circuit breaker + kill switch | auto-freeze, manual freeze, freeze-all | |
 | M8 | Audit log + replay | SHA-256 or HMAC-SHA256 hash chain, verify endpoint, DLP redaction, session replay | external anchoring of the chain head |
-| M9 | Dashboard | 6 screens (Overview, Session replay, Approvals, Agents & policies, Red-team, Architecture) | screenshots, SSO instead of a shared admin token |
+| M9 | Dashboard | 7 screens (Live demo, Overview, Session replay, Approvals, Agents & policies, Red-team, Architecture), presenter mode | screenshots, SSO instead of a shared admin token |
 | M10 | Red-team + CI | 31 attacks, 22 benign tasks, 44 injection samples, ablation runner with Held %, CI gate | AgentDojo, InjecAgent, 50+ attacks, load test |
 | M11 | MCP proxy mode | tool-description pinning | AgentShield as an MCP server in front of real MCP servers |
-| – | Packaging | Dockerfiles, Compose, GitHub Actions | Alembic migrations, first verified Docker build, cloud deployment |
+| – | Packaging | Dockerfiles, Compose (verified with Docker Desktop on Windows, Postgres 16), GitHub Actions, `scripts/demo.ps1` | Alembic migrations, cloud deployment |
 
 ## Limitations
 
@@ -480,6 +530,7 @@ non-goals.
 
 | File | What it covers |
 |---|---|
+| [docs/demo-script.md](docs/demo-script.md) | presenting the live demo: run of show, judge questions, backup plan |
 | [docs/architecture.md](docs/architecture.md) | pipeline, file pointers, module status |
 | [docs/api-contract.md](docs/api-contract.md) | every endpoint, enum and the policy YAML format |
 | [docs/threat_model.md](docs/threat_model.md) | assets, attackers, OWASP LLM mapping, residual risks |

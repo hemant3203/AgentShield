@@ -43,8 +43,10 @@ How it worked in practice:
 5. **Verification before merge.** Backend tests, `ruff`, the red-team gate and
    the frontend lint + build were run before the branches were merged, and
    every commit message says how to test it. Anything that could not
-   be run (the Docker builds, because Docker Desktop was not running) is said
-   so in the commit message and the README instead of being claimed.
+   be run at the time (the Docker builds, because Docker Desktop was not
+   running) was said so in the commit message and the README instead of
+   being claimed. The Docker stack has since been verified with Docker
+   Desktop on Windows (compose, Postgres 16) while building the live demo.
 
 The commits carry a human author plus a `Co-Authored-By` line for the AI
 assistant. Treat the code like code from any new teammate: read it, question
@@ -140,6 +142,6 @@ each, one branch each.
 | Backend | Alembic migrations (first migration = current schema) | infra |
 | Backend | trained injection classifier behind the existing `Classifier` interface, evaluated with the runner's detector table | M4 |
 | Backend | AgentDojo / InjecAgent integration with a real model | M10 |
-| Frontend | screenshots for the README after a demo run | M9 |
-| DevOps | first real `docker compose up --build`, fix anything that breaks, note the result in the build log | packaging |
+| Frontend | screenshots of the live demo for the README and slides (`docs/images/`, list in [demo-script.md](demo-script.md#7-backup-plan)) | M9 |
+| DevOps | run `scripts/demo.ps1` on a second machine (and on Linux/macOS with plain `docker compose`), note anything that breaks | packaging |
 | Backend | MCP proxy mode | M11 |

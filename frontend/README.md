@@ -132,7 +132,10 @@ Code: `src/pages/LiveDemoPage.tsx`, `src/components/demo/`,
 Running a demo: start the stack with the backend in dev mode, open
 `/demo`, switch on presenter mode, launch `data-exfiltration`, then
 `refund-fraud` and decide its approval, then let someone scan their own
-text. Press "Reset demo" before the next audience.
+text. Press "Reset demo" before the next audience. The full presenter
+script (timings, talking points, judge questions, backup plan) is
+[`../docs/demo-script.md`](../docs/demo-script.md); `scripts/demo.ps1` starts
+the Docker stack and opens this page in one command.
 
 ## Conventions
 

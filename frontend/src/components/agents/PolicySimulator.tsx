@@ -62,7 +62,9 @@ export default function PolicySimulator({ agentId, tools }: PolicySimulatorProps
   return (
     <Card
       title="Policy simulator"
-      description={`Dry run against ${agentId}'s current policy. Nothing executes and nothing is audited.`}
+      // Taint depends on the agent's real call history, which a dry run does
+      // not have, so say so: "allowed" here can still be held in a tainted session.
+      description={`Dry run against ${agentId}'s current policy. Nothing executes and nothing is audited. Session taint is not simulated, so a real call after a flagged result may still be held for approval.`}
     >
       <div className="flex flex-col gap-3">
         <div className="flex flex-col gap-1.5">

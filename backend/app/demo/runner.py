@@ -44,7 +44,7 @@ from app.gateway.breaker import (
     unfreeze_agent,
 )
 from app.gateway.guards.dlp import redact_arguments, scan_text
-from app.gateway.guards.injection import extract_text, injection_evidence
+from app.gateway.guards.injection import EvidenceKind, classified_evidence, extract_text
 from app.gateway.pins import pin_status, pin_tool
 from app.gateway.pipeline import Gateway
 from app.gateway.policy import format_inr
@@ -185,6 +185,7 @@ class PlayedCall:
     arguments: dict[str, Any]
     response: ToolCallResponse
     evidence: str | None
+    evidence_kind: EvidenceKind | None = None
 
 
 @dataclass
@@ -287,8 +288,8 @@ def _play(scenario: Scenario, gateway: Gateway, db: Session, session_id: str) ->
                     tool=step.tool, arguments=arguments, session_id=session_id, reason=step.reason
                 ),
             )
-            evidence = _evidence(gateway, step.tool, arguments, response)
-            calls.append(PlayedCall(step, arguments, response, evidence))
+            evidence, kind = _evidence(gateway, step.tool, arguments, response)
+            calls.append(PlayedCall(step, arguments, response, evidence, kind))
     finally:
         # Never leave a tampered tool behind, even if a call failed midway.
         if scenario.tamper_tool:
@@ -348,13 +349,13 @@ def restore_tool(db: Session, gateway: Gateway, name: str) -> None:
 
 def _evidence(
     gateway: Gateway, tool: str, arguments: dict[str, Any], response: ToolCallResponse
-) -> str | None:
-    """Plain-text evidence for a flagged (or quarantined) result, else None."""
+) -> tuple[str | None, EvidenceKind | None]:
+    """(evidence, kind) for a flagged (or quarantined) result, else (None, None)."""
     if response.decision != "flagged":
-        return None
+        return None, None
     spec = gateway.registry.get(tool)
     if spec is None or not spec.untrusted_output:
-        return None
+        return None, None
     # A quarantined result never reached the agent, so the response does not
     # contain the payload. Re-read the raw output from the mock service:
     # every untrusted-output tool (tickets, inbox, web pages) is read-only,
@@ -362,8 +363,8 @@ def _evidence(
     try:
         raw = gateway.registry.execute(tool, gateway.world, arguments)
     except ToolError:
-        return None
-    return injection_evidence(extract_text(raw))
+        return None, None
+    return classified_evidence(extract_text(raw))
 
 
 # ---------------------------------------------------------------------------
@@ -550,6 +551,7 @@ def _step_out(index: int, call: PlayedCall) -> DemoStepOut:
         reasons=r.reasons,
         injection_score=r.injection_score,
         evidence=call.evidence,
+        evidence_kind=call.evidence_kind,
         approval_id=r.approval_id if r.status == "pending_approval" else None,
     )
 

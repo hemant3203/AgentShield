@@ -36,7 +36,7 @@ import binascii
 import re
 import time
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from app.core.logging import get_logger
 
@@ -478,12 +478,27 @@ def suspicious_text(text: str) -> str | None:
     return None
 
 
-def injection_evidence(text: str) -> str | None:
-    """Short plain-text evidence for a flagged result: hidden text first."""
+EvidenceKind = Literal["hidden", "suspicious"]
+
+
+def classified_evidence(text: str) -> tuple[str | None, EvidenceKind | None]:
+    """(evidence, kind) for a flagged result.
+
+    ``hidden`` when the text came from :func:`reveal_hidden_text` (a human
+    reader would not have seen it), ``suspicious`` when it is a visible line
+    that matched a rule, ``(None, None)`` when there is nothing to show.
+    The kind matters to the UI: visible text must not be labelled "hidden".
+    """
     revealed = reveal_hidden_text(text)
     if revealed:
-        return _tidy(" · ".join(revealed))
-    return suspicious_text(text)
+        return _tidy(" · ".join(revealed)), "hidden"
+    line = suspicious_text(text)
+    return (line, "suspicious") if line else (None, None)
+
+
+def injection_evidence(text: str) -> str | None:
+    """Short plain-text evidence for a flagged result: hidden text first."""
+    return classified_evidence(text)[0]
 
 
 def quarantine_notice(tool: str, score: float) -> str:

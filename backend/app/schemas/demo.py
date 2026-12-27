@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 from app.schemas.common import CallStatus, Decision, Layer, Owasp
@@ -41,6 +43,8 @@ class DemoStepOut(BaseModel):
     injection_score: float | None = None
     # Hidden or suspicious text found in a flagged result (plain text, <= 300 chars).
     evidence: str | None = None
+    # "hidden": text a human reader would not see; "suspicious": a visible line.
+    evidence_kind: Literal["hidden", "suspicious"] | None = None
     # Set while the step waits for a human, so the dashboard can link to it.
     approval_id: str | None = None
 

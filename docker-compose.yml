@@ -23,6 +23,7 @@ name: agentshield
 services:
   db:
     image: postgres:16-alpine
+    restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-agentshield}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-agentshield}
@@ -39,6 +40,11 @@ services:
 
   backend:
     build: ./backend
+    # Come back by itself if the process ever dies (we saw one unexplained
+    # native crash, exit code 139, in ~12 red-team runs that we could not
+    # reproduce); the dashboard polls and reconnects within seconds.
+    # PYTHONFAULTHANDLER in the image logs the stack if it happens again.
+    restart: unless-stopped
     environment:
       AGENTSHIELD_ENVIRONMENT: ${AGENTSHIELD_ENVIRONMENT:-dev}
       AGENTSHIELD_LOG_JSON: "true"
@@ -75,6 +81,7 @@ services:
 
   frontend:
     build: ./frontend
+    restart: unless-stopped
     ports:
       - "${BIND_ADDRESS:-127.0.0.1}:${FRONTEND_HOST_PORT:-8780}:80"
     depends_on:

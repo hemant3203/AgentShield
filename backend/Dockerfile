@@ -8,8 +8,12 @@
 
 FROM python:3.11-slim
 
+# PYTHONFAULTHANDLER: if native code ever crashes the process (SIGSEGV, exit
+# code 139), print the Python stack of every thread to the container log so
+# the crash can be diagnosed instead of the log just stopping.
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
+    PYTHONFAULTHANDLER=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 

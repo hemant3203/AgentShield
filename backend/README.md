@@ -35,7 +35,7 @@ Other entry points (run from `backend/`):
 | `.venv\Scripts\python -m demo_agent.run_scenario --base-url http://localhost:8700` | plays the 4-agent demo story against a running gateway |
 | `.venv\Scripts\python -m redteam.runner` | runs the ablation (5 layer configurations), prints ASR / Held / utility / FPR / p95 per configuration, writes `redteam/reports/latest.json` |
 | `.venv\Scripts\python -m redteam.runner --max-asr 0` | same, exits 1 if Full AgentShield lets any attack through (CI gate) |
-| `.venv\Scripts\python -m pytest -q` | 396 tests, each on its own throw-away database |
+| `.venv\Scripts\python -m pytest -q` | 446 tests, each on its own throw-away database |
 | `.venv\Scripts\ruff check .` and `.venv\Scripts\ruff format --check .` | lint and format check (CI runs both) |
 
 ## Folder layout
@@ -60,6 +60,7 @@ backend/
 │   ├── gateway/           the pipeline and every layer (see below)
 │   │   └── guards/        dlp.py (step 4), injection.py (step 7)
 │   ├── demo/              live demo (dev/test only): scenarios, runner, scan, reset
+│   ├── playground/        playground (dev/test only): catalog, explanations, sandbox runner, presets
 │   ├── tools/
 │   │   ├── mock_data.py   synthetic world: customers, orders, tickets, inbox, web pages
 │   │   ├── handlers.py    tool implementations (deliberately without security checks)

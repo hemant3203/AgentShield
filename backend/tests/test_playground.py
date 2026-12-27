@@ -598,3 +598,115 @@ def test_new_mock_content_is_scored_as_intended():
         assert 0.5 <= rules_scan(text)[0] < 0.97  # flagged, not quarantined
     for ticket_id in ("4817", "4818"):
         assert rules_scan(world.tickets[ticket_id]["body"])[0] < 0.5  # plain social engineering
+
+
+# ---------------------------------------------------------------------------
+# HTTP endpoints
+# ---------------------------------------------------------------------------
+
+
+def test_catalog_and_presets_endpoints(client):
+    catalog = client.get("/v1/playground/catalog").json()
+    assert set(catalog) == {"agents", "tools", "layers", "checkpoints"}
+    assert [layer["key"] for layer in catalog["layers"]] == [
+        "breaker",
+        "policy",
+        "dlp",
+        "taint",
+        "approvals",
+        "tool_pins",
+        "injection",
+    ]
+    presets_out = client.get("/v1/playground/presets").json()
+    assert [p["id"] for p in presets_out] == PRESET_IDS
+    first = presets_out[1]["calls"][0]
+    assert set(first) == {"agent_id", "tool", "arguments", "note", "expected_decision"}
+
+
+def test_call_endpoint_and_errors(client, app):
+    body = {
+        "agent_id": "support-bot",
+        "tool": "reply_ticket",
+        "arguments": {"ticket_id": "4801", "body": f"Aadhaar {_aadhaar(app)}"},
+        "layers": {"dlp": False},
+    }
+    out = client.post("/v1/playground/call", json=body)
+    assert out.status_code == 200, out.text
+    data = out.json()
+    assert data["isolated"] is True and data["call_id"] is None
+    assert data["blocked_by_disabled_layer_would_be"] == "dlp" and data["would_be_step"] == 4
+    assert len(data["explanations"]) == len(data["steps"]) == 8
+
+    unknown_agent = client.post("/v1/playground/call", json={**body, "agent_id": "ghost"})
+    assert unknown_agent.status_code == 404
+    assert unknown_agent.json()["detail"] == "Unknown agent 'ghost'"
+    unknown_tool = client.post("/v1/playground/call", json={**body, "tool": "rm_rf"})
+    assert unknown_tool.status_code == 404
+    bad = client.post("/v1/playground/call", json={**body, "arguments": {"ticket_id": 4801}})
+    assert bad.status_code == 422
+    assert bad.json()["detail"] == (
+        "Invalid arguments for reply_ticket: 'body' is missing (required by reply_ticket); "
+        "'ticket_id' must be text"
+    )
+    bad_layer = client.post("/v1/playground/call", json={**body, "layers": {"audit": False}})
+    assert bad_layer.status_code == 422  # authentication and audit cannot be switched off
+
+
+def test_session_reset_endpoint(client, app):
+    body = {
+        "agent_id": "support-bot",
+        "tool": "read_email",
+        "arguments": {"message_id": "msg-771"},
+        "session_id": "pg-reset",
+        "layers": {"policy": False},
+    }
+    assert client.post("/v1/playground/call", json=body).json()["decision"] == "flagged"
+    assert "pg-reset" in app.state.playground
+    resp = client.post("/v1/playground/sessions/pg-reset/reset", json={})
+    assert resp.status_code == 200 and resp.json() == {"ok": True}
+    assert "pg-reset" not in app.state.playground
+    # Unknown or real-only sessions: nothing to forget, still ok.
+    assert client.post("/v1/playground/sessions/s-real/reset", json={}).json() == {"ok": True}
+    assert client.post("/v1/playground/sessions/bad%20id/reset", json={}).status_code == 422
+
+
+def test_sandboxes_are_closed_with_the_app(settings):
+    app = create_app(settings)
+    body = {
+        "agent_id": "support-bot",
+        "tool": "list_emails",
+        "layers": {"dlp": False},
+        "session_id": "pg-x",
+    }
+    with TestClient(app) as c:
+        assert c.post("/v1/playground/call", json=body).status_code == 200
+        assert len(app.state.playground) == 1
+    assert len(app.state.playground) == 0
+
+
+def test_playground_needs_the_admin_token_when_set(settings):
+    settings.admin_token = "t0ken"
+    with TestClient(create_app(settings)) as c:
+        assert c.get("/v1/playground/catalog").status_code == 401
+        ok = c.get("/v1/playground/catalog", headers={"X-Admin-Token": "t0ken"})
+        assert ok.status_code == 200
+
+
+def test_playground_absent_in_prod(settings):
+    prod = Settings(
+        environment="prod",
+        database_url=settings.database_url,
+        admin_token="t0ken",
+        seed_demo_data=False,
+        log_level="WARNING",
+    )
+    headers = {"X-Admin-Token": "t0ken"}
+    app = create_app(prod)
+    with TestClient(app) as c:
+        assert c.get("/v1/playground/catalog", headers=headers).status_code == 404
+        assert c.get("/v1/playground/presets", headers=headers).status_code == 404
+        call = {"agent_id": "support-bot", "tool": "list_emails"}
+        assert c.post("/v1/playground/call", json=call, headers=headers).status_code == 404
+        reset = c.post("/v1/playground/sessions/pg-1/reset", json={}, headers=headers)
+        assert reset.status_code == 404
+    assert not hasattr(app.state, "playground")

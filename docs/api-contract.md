@@ -498,4 +498,4 @@ Response `200`: the normal `ToolCallResponse` fields (`call_id` may be `null` fo
 - `404` unknown agent or tool; `422` invalid arguments (e.g. wrong type) with a readable `detail`; `409` if the agent is frozen is **not** an error: it is a normal `blocked` decision at checkpoint 2.
 
 ### `POST /v1/playground/sessions/{session_id}/reset`
-Forget an isolated playground session (no-op for real-gateway sessions, whose history is the audit log). Response `{"ok": true}`.
+Body `{}`. Forget an isolated playground session (no-op for real-gateway sessions, whose history is the audit log; also `ok` for an unknown id). Response `{"ok": true}`. `422` if `session_id` is not 1-64 of `A-Z a-z 0-9 . _ : -` (the session id format of section 1).

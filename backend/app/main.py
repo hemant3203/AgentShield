@@ -31,6 +31,7 @@ from app.api.routes import (
     demo,
     events,
     health,
+    playground,
     policy,
     redteam,
     sessions,
@@ -42,6 +43,7 @@ from app.core.logging import configure_logging, get_logger, request_id_ctx, rout
 from app.core.security import require_admin
 from app.db.session import create_db_engine, create_session_factory, init_db
 from app.gateway.pipeline import Gateway
+from app.playground.sessions import PlaygroundSessions
 from app.seed import ensure_tool_pins, seed_demo_data
 from app.tools.mock_data import build_world
 from app.tools.registry import build_registry
@@ -96,6 +98,9 @@ def create_app(settings: Settings | None = None, *, configure_logs: bool = True)
             extra={"env": settings.environment, "mode": settings.enforcement_mode},
         )
         yield
+        sandboxes: PlaygroundSessions | None = getattr(app.state, "playground", None)
+        if sandboxes is not None:
+            sandboxes.close_all()  # their in-memory databases go with the app
         app.state.engine.dispose()
 
     app = FastAPI(
@@ -179,10 +184,13 @@ def create_app(settings: Settings | None = None, *, configure_logs: bool = True)
     app.include_router(sessions.router, prefix=API_PREFIX, dependencies=admin)
     app.include_router(redteam.router, prefix=API_PREFIX, dependencies=admin)
     if settings.environment in ("dev", "test"):
-        # The rug-pull simulator and the live demo (which wipes the audit log
-        # on reset) must never exist in production.
+        # The rug-pull simulator, the live demo (which wipes the audit log on
+        # reset) and the playground (which acts as an agent without its API
+        # key) must never exist in production.
         app.include_router(tools.dev_router, prefix=API_PREFIX, dependencies=admin)
         app.include_router(demo.router, prefix=API_PREFIX, dependencies=admin)
+        app.state.playground = PlaygroundSessions(settings)
+        app.include_router(playground.router, prefix=API_PREFIX, dependencies=admin)
     return app
 
 

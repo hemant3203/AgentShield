@@ -1,10 +1,13 @@
 /**
  * useLiveEvents: the "Live events" feed on the Overview screen.
  *
- * The first request loads the newest `limit` events. After that we poll
- * every `pollMs` with `after_id = newest id we have`, so each poll only
- * transfers events that are actually new (usually none), and merge them on
- * top of the list. The list is capped at `limit` rows.
+ * The first request loads the newest `limit` events (newest first). After
+ * that we poll every `pollMs` with `after_id = newest id we have`; the API
+ * then returns only newer events, OLDEST first, one page of `limit` at a time
+ * (see docs/api-contract.md, GET /v1/events). A full page means more may be
+ * waiting, so we keep fetching (up to MAX_CATCH_UP_PAGES) within one tick
+ * instead of falling behind during a burst such as a red-team run.
+ * Everything is merged and re-sorted newest first, capped at `limit` rows.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, isAbortError, toApiError } from '../api/client';
@@ -20,7 +23,13 @@ interface LiveEvents {
   error: ApiError | null;
 }
 
-/** Merge newest-first lists, dropping duplicates, newest first, at most `limit`. */
+/**
+ * Bound on catch-up pages per tick, so a flood of events cannot keep one
+ * poll running forever; the next tick simply continues from where we stopped.
+ */
+const MAX_CATCH_UP_PAGES = 5;
+
+/** Merge event lists in any order, dropping duplicates, newest first, at most `limit`. */
 function mergeEvents(incoming: AuditEvent[], current: AuditEvent[], limit: number): AuditEvent[] {
   const seen = new Set<number>();
   const merged: AuditEvent[] = [];
@@ -56,12 +65,19 @@ export function useLiveEvents(limit = 20, pollMs = 3000): LiveEvents {
       }
       inFlightRef.current = true;
       try {
-        const afterId = latestIdRef.current;
-        const fresh = await listEvents(afterId > 0 ? { limit, after_id: afterId } : { limit }, signal);
-        if (fresh.length > 0) {
-          latestIdRef.current = Math.max(afterId, ...fresh.map((e) => e.id));
-          logger.debug(`live events: ${fresh.length} new (after #${afterId})`);
-          setEvents((current) => mergeEvents(fresh, current, limit));
+        for (let page = 0; page < MAX_CATCH_UP_PAGES; page += 1) {
+          const afterId = latestIdRef.current;
+          const fresh = await listEvents(afterId > 0 ? { limit, after_id: afterId } : { limit }, signal);
+          if (fresh.length > 0) {
+            latestIdRef.current = Math.max(afterId, ...fresh.map((e) => e.id));
+            logger.debug(`live events: ${fresh.length} new (after #${afterId})`);
+            setEvents((current) => mergeEvents(fresh, current, limit));
+          }
+          // First load is a single "newest N" page; while polling, only a
+          // full page means more events are still waiting.
+          if (afterId === 0 || fresh.length < limit) {
+            break;
+          }
         }
         setError(null);
       } catch (err) {

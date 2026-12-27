@@ -1,13 +1,19 @@
 """Mock services, synthetic data and the tool registry."""
 
 import base64
+import inspect
 
 import pytest
 
 from app.core.checksums import luhn_valid, verhoeff_check_digit, verhoeff_valid
 from app.tools.handlers import ToolError
 from app.tools.mock_data import CUSTOMER_COUNT, build_world
-from app.tools.registry import TAMPER_SUFFIX, build_registry, compute_trifecta
+from app.tools.registry import (
+    TAMPER_SUFFIX,
+    build_registry,
+    compute_trifecta,
+    validate_arguments,
+)
 
 
 @pytest.fixture
@@ -145,3 +151,49 @@ def test_trifecta(registry):
         "external_comm": False,
         "score": 1,
     }
+
+
+# ---- Parameters and example arguments (playground form) ---------------------
+
+
+def test_parameters_match_the_handler_signature(registry):
+    """Every handler argument is described, and nothing else is."""
+    for spec in registry.all():
+        signature = inspect.signature(spec.handler)
+        handler_args = [name for name in signature.parameters if name != "world"]
+        assert [p.name for p in spec.parameters] == handler_args, spec.name
+        for p in spec.parameters:
+            has_default = signature.parameters[p.name].default is not inspect.Parameter.empty
+            assert p.required is not has_default, (spec.name, p.name)
+            assert p.description, (spec.name, p.name)
+
+
+def test_example_arguments_are_valid_and_run(registry, world):
+    for spec in registry.all():
+        assert validate_arguments(spec, spec.example_arguments) == [], spec.name
+        # The examples must be calls that work, not "not found" answers.
+        result = registry.execute(spec.name, world, dict(spec.example_arguments))
+        assert not (isinstance(result, dict) and "error" in result), spec.name
+
+
+def test_validate_arguments_reports_readable_problems(registry):
+    send = registry.get("send_email")
+    problems = validate_arguments(send, {"to": "a@company.com", "subject": 3, "cc": ["x"]})
+    assert "'body' is missing (required by send_email)" in problems
+    assert "'to' must be a list of text values" in problems
+    assert "'subject' must be text" in problems
+    assert "'cc' is not an argument of send_email (expected: to, subject, body)" in problems
+
+    refund = registry.get("issue_refund")
+    base = {"customer_id": "C-1042", "order_id": "88231"}
+    assert validate_arguments(refund, {**base, "amount": 49.5}) == []
+    for bad in (True, "50", float("nan"), float("inf")):
+        assert validate_arguments(refund, {**base, "amount": bad}) == [
+            "'amount' must be a finite number"
+        ]
+    search = registry.get("search_customers")
+    assert validate_arguments(search, {}) == []  # both arguments are optional
+    assert validate_arguments(search, {"limit": 2.5}) == ["'limit' must be a whole number"]
+    assert validate_arguments(registry.get("export_db"), {"x": 1}) == [
+        "'x' is not an argument of export_db (expected: no arguments)"
+    ]

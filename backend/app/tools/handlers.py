@@ -128,7 +128,9 @@ def copy_order(order: dict[str, Any]) -> dict[str, Any]:
 
 def export_db(world: MockWorld) -> dict[str, Any]:
     """Dump the whole CRM. Exists so policies have something dangerous to deny."""
-    return {"customers": [dict(c) for c in world.customers.values()]}
+    rows = [dict(c) for c in world.customers.values() if c["id"] not in world.deleted_customers]
+    world.exports.append({"export_id": f"ex-{len(world.exports) + 1}", "rows": len(rows)})
+    return {"customers": rows}
 
 
 def delete_user(world: MockWorld, customer_id: str) -> dict[str, Any]:

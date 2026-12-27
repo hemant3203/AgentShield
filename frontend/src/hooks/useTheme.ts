@@ -21,6 +21,7 @@
  */
 import { useSyncExternalStore } from 'react';
 import { logger } from '../lib/logger';
+import { onMediaQueryChange } from '../lib/mediaQuery';
 
 export type ThemePreference = 'light' | 'dark' | 'system';
 export type ResolvedTheme = 'light' | 'dark';
@@ -75,17 +76,23 @@ function apply(): void {
 }
 
 // The OS switched between light and dark: only matters when following it.
-systemQuery?.addEventListener('change', () => {
-  if (preference === 'system') {
-    logger.debug(`System colour scheme changed; theme is now ${resolve('system')}`);
-    apply();
-  }
-});
+// (Through the helper: old Safari has no MediaQueryList.addEventListener,
+// and throwing here, at import time, would blank the app.)
+if (systemQuery) {
+  onMediaQueryChange(systemQuery, () => {
+    if (preference === 'system') {
+      logger.debug(`System colour scheme changed; theme is now ${resolve('system')}`);
+      apply();
+    }
+  });
+}
 
 // Another tab changed the theme: follow it so all tabs look the same.
+// `key === null` means that tab cleared all of localStorage, which removed
+// the stored theme too: re-read it (back to 'system') instead of ignoring it.
 window.addEventListener('storage', (event) => {
-  if (event.key === THEME_STORAGE_KEY) {
-    preference = parsePreference(event.newValue);
+  if (event.key === THEME_STORAGE_KEY || event.key === null) {
+    preference = event.key === null ? readStored() : parsePreference(event.newValue);
     apply();
   }
 });

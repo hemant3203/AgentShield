@@ -90,10 +90,14 @@ export default function LayerSwitches({ layers, state, onChange, onAllOn, disabl
                 onClick={() => onChange(layer.key, !on)}
                 className="mt-0.5 flex min-h-touch shrink-0 items-center disabled:cursor-not-allowed disabled:opacity-50"
               >
-                {/* The visual track; the button itself is the 44px touch target. */}
+                {/*
+                  The visual track; the button itself is the 44px touch target.
+                  Off is zinc-500, not a pale grey: it must stay visible against
+                  the card (>= 3:1, WCAG 1.4.11) in light and dark mode.
+                */}
                 <span
                   aria-hidden="true"
-                  className={`relative inline-block h-6 w-11 rounded-full transition-colors ${on ? 'bg-emerald-600' : 'bg-zinc-300'}`}
+                  className={`relative inline-block h-6 w-11 rounded-full transition-colors ${on ? 'bg-emerald-600' : 'bg-zinc-500'}`}
                 >
                   <span
                     className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-[left] ${on ? 'left-[22px]' : 'left-0.5'}`}

@@ -48,15 +48,27 @@ export function argumentsToFields(tool: PlaygroundTool, args: JsonObject): Field
   return Object.fromEntries(tool.parameters.map((param) => [param.name, valueToText(param, args[param.name])]));
 }
 
+/**
+ * Whether the form can carry this value to the gateway unchanged. Empty
+ * values do not fit: the form leaves an empty field out of the request (and
+ * trims list items), so raw `{"subject": ""}` or `{"to": []}` would silently
+ * become "no subject" / "no recipients" after a switch to the form. Such
+ * arguments stay in the Raw JSON editor, where they are sent as written.
+ */
 function valueFitsParam(param: PlaygroundParameter, value: JsonValue): boolean {
   switch (param.type) {
     case 'string':
     case 'text':
-      return typeof value === 'string';
+      return typeof value === 'string' && value.trim() !== '';
     case 'string_list':
       // Items are joined with ", " in the form, so an item containing a comma
-      // or a new line would be split in two on the way back.
-      return Array.isArray(value) && value.every((item) => typeof item === 'string' && !/[,\n]/.test(item));
+      // or a new line would be split in two on the way back, and padded or
+      // blank items would be trimmed or dropped.
+      return (
+        Array.isArray(value) &&
+        value.length > 0 &&
+        value.every((item) => typeof item === 'string' && item.trim() !== '' && item.trim() === item && !/[,\n]/.test(item))
+      );
     case 'number':
       return typeof value === 'number';
     case 'integer':

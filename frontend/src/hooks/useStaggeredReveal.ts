@@ -18,6 +18,7 @@
  *   every item at once: no timed animation at all.
  */
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { onMediaQueryChange } from '../lib/mediaQuery';
 
 /** Pause between two items; long enough to read a line out loud. */
 export const DEFAULT_REVEAL_INTERVAL_MS = 600;
@@ -28,9 +29,8 @@ const FIRST_ITEM_DELAY_MS = 150;
 const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)';
 
 function subscribeReducedMotion(onChange: () => void): () => void {
-  const query = window.matchMedia(REDUCED_MOTION_QUERY);
-  query.addEventListener('change', onChange);
-  return () => query.removeEventListener('change', onChange);
+  // The helper falls back to addListener on Safari < 14.
+  return onMediaQueryChange(window.matchMedia(REDUCED_MOTION_QUERY), onChange);
 }
 
 function getReducedMotion(): boolean {

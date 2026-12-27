@@ -1,5 +1,5 @@
 /**
- * Sidebar: main navigation plus a live status box.
+ * Sidebar: main navigation, a live status box and the theme toggle.
  *
  * Polling:
  * - pending approvals count (badge on "Approvals") through
@@ -13,6 +13,7 @@ import { verifyAuditChain } from '../api/sessions';
 import { useApi } from '../hooks/useApi';
 import { usePendingApprovals } from '../hooks/usePendingApprovals';
 import ShieldIcon from './ShieldIcon';
+import ThemeToggle from './ThemeToggle';
 
 const STATUS_POLL_MS = 30_000;
 
@@ -98,6 +99,11 @@ export default function Sidebar({ onNavigate }: SidebarProps) {
         Audit chain: <b className="text-zinc-900">{auditLabel(audit.data?.valid, audit.data?.first_bad_id, !!audit.error)}</b>
         <br />
         Mode: <b className="text-zinc-900">{health.data?.mode ?? '–'}</b>
+      </div>
+
+      {/* Light / Dark / System; defaults to System and is remembered. */}
+      <div className="mt-4">
+        <ThemeToggle />
       </div>
     </nav>
   );

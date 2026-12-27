@@ -18,10 +18,13 @@
  *   (`tailwindcss/colors`), so light mode is pixel-identical to the plain
  *   Tailwind classes. They are emitted on `:root` by the small plugin at the
  *   bottom of this file.
- * - `darkMode: 'class'`: a `dark` class on <html> will switch the variables
- *   to a dark set defined in `src/index.css`. The `dark:` variant stays
- *   available for the rare case a component needs a different class, not
- *   just a different colour.
+ * - The DARK values live in `src/index.css` under `:root.dark` and are
+ *   hand-tuned for contrast (see the comments there).
+ * - `darkMode: 'class'`: the `dark` class on <html> switches the variables.
+ *   It is set before first paint by `public/theme-init.js` and then kept in
+ *   sync by `src/hooks/useTheme.ts` (toggle: `src/components/ThemeToggle.tsx`).
+ *   The `dark:` variant stays available for the rare case a component needs
+ *   a different class, not just a different colour.
  *
  * Because the class names do not change, any component written with these
  * palettes (zinc, white, blue, red, emerald, amber) gets dark mode for free.

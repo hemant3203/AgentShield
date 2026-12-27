@@ -5,6 +5,13 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="description" content="AgentShield dashboard: zero-trust gateway for AI agent tool calls." />
+    <!-- The page supports both themes; lets the browser draw a dark canvas
+         (not white) for dark-mode users before any CSS has loaded. -->
+    <meta name="color-scheme" content="light dark" />
+    <!-- Sets the `dark` class on <html> before the first paint (no white
+         flash). Deliberately a blocking, same-origin classic script and not
+         inline, so a strict CSP (script-src 'self') allows it. See the file. -->
+    <script src="/theme-init.js"></script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <!-- Inter is the wireframe font; the stack falls back to system-ui offline. -->

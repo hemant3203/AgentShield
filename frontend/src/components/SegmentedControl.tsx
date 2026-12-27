@@ -16,6 +16,8 @@ interface SegmentedControlProps<T extends string> {
   value: T;
   onChange: (value: T) => void;
   variant?: 'segment' | 'pill';
+  /** Segment look only: stretch to the container width with equal buttons (narrow sidebars). */
+  fullWidth?: boolean;
 }
 
 export default function SegmentedControl<T extends string>({
@@ -24,6 +26,7 @@ export default function SegmentedControl<T extends string>({
   value,
   onChange,
   variant = 'segment',
+  fullWidth = false,
 }: SegmentedControlProps<T>) {
   if (variant === 'pill') {
     return (
@@ -49,7 +52,11 @@ export default function SegmentedControl<T extends string>({
   }
 
   return (
-    <div role="group" aria-label={label} className="flex overflow-hidden rounded-md border border-zinc-400">
+    <div
+      role="group"
+      aria-label={label}
+      className={`flex overflow-hidden rounded-md border border-zinc-400 ${fullWidth ? 'w-full' : ''}`}
+    >
       {options.map((option, index) => {
         const active = option.value === value;
         return (
@@ -58,7 +65,7 @@ export default function SegmentedControl<T extends string>({
             type="button"
             aria-pressed={active}
             onClick={() => onChange(option.value)}
-            className={`min-h-touch px-3.5 ${index > 0 ? 'border-l border-zinc-400' : ''} ${
+            className={`min-h-touch ${fullWidth ? 'flex-1 px-2' : 'px-3.5'} ${index > 0 ? 'border-l border-zinc-400' : ''} ${
               active ? 'bg-zinc-900 text-white' : 'bg-white hover:bg-zinc-50'
             }`}
           >

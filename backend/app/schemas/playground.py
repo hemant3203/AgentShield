@@ -122,6 +122,9 @@ class PlaygroundCallRequest(BaseModel):
     session_id: str | None = Field(default=None, pattern=SESSION_ID_PATTERN)
     # Omitted keys are on. Any False -> an isolated throw-away gateway.
     layers: dict[LayerKey, bool] = Field(default_factory=dict)
+    # True -> the isolated gateway even with every layer on, without the real
+    # agents' frozen state: a repeatable rehearsal (preset runs use it).
+    sandbox: bool = False
 
 
 class PlaygroundCallResponse(ToolCallResponse):

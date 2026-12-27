@@ -6,7 +6,8 @@ Where a call runs (contract section 9):
   without its API key (dev/test only; step 1 says so, in the response and in
   the audit log). The call is a real call: live events, session replay,
   approvals, breaker counts, taint.
-* **Any layer off** -> the session's **isolated throw-away gateway**
+* **Any layer off**, or ``sandbox: true`` -> the session's **isolated
+  throw-away gateway**
   (:mod:`app.playground.sessions`). Switching a layer off must never weaken
   the real system: other agents keep full protection, and an attack that
   now succeeds only "emails" an in-memory mock world. Nothing reaches the
@@ -15,6 +16,17 @@ Where a call runs (contract section 9):
   policy edited in the dashboard applies here too), a real freeze is
   copied one way (the kill switch is never a toggle away from useless, not
   even in a simulation), and tampered tool descriptions are mirrored.
+  The real violation history is never copied: breaker counts and taint in
+  the sandbox come from the sandbox session's own calls.
+
+``sandbox: true`` forces the isolated gateway with every layer on, for
+rehearsals and the real-life presets. Those must tell the same story every
+time: run on the real gateway, a second rehearsal is held by the taint of
+the first and the fifth block freezes support-bot. So a forced sandbox does
+**not** copy the real freeze either (policies and tampered descriptions
+still are, so the rule book on screen is the one in force); in a fresh
+session it starts from a clean, active agent. A layer-toggle call keeps
+copying the freeze, because there the user is exploring the real agent.
 
 "What would all layers have done?" (``blocked_by_disabled_layer_would_be``)
 is answered without executing anything twice and without touching real
@@ -100,6 +112,7 @@ class _Prepared:
     spec: ToolSpec
     session_id: str
     disabled: tuple[str, ...]  # layer keys, pipeline order
+    sandbox: bool  # forced isolated run (``sandbox: true``)
 
 
 def run_call(
@@ -115,7 +128,7 @@ def run_call(
     subclasses for an unknown agent or tool (404) and bad arguments (422).
     """
     prepared = _prepare(body, db, gateway)
-    if prepared.disabled:
+    if prepared.disabled or prepared.sandbox:
         out = _run_isolated(body, prepared, real_db=db, real=gateway, sessions=sessions)
     else:
         out = _run_real(body, prepared, db=db, gateway=gateway)
@@ -126,6 +139,7 @@ def run_call(
             "tool": prepared.spec.name,
             "session_id": out.session_id,
             "isolated": out.isolated,
+            "sandbox": prepared.sandbox,
             "disabled_layers": ",".join(out.disabled_layers) or "-",
             "decision": out.decision,
             "layer": out.layer,
@@ -146,7 +160,8 @@ def _prepare(body: PlaygroundCallRequest, db: Session, gateway: Gateway) -> _Pre
     if problems:
         raise InvalidArguments(f"Invalid arguments for {spec.name}: " + "; ".join(problems))
     disabled = tuple(layer.key for layer in LAYERS if body.layers.get(layer.key) is False)
-    return _Prepared(agent, spec, body.session_id or new_playground_session_id(), disabled)
+    session_id = body.session_id or new_playground_session_id()
+    return _Prepared(agent, spec, session_id, disabled, body.sandbox)
 
 
 def _request(body: PlaygroundCallRequest, session_id: str) -> ToolCallRequest:
@@ -180,7 +195,7 @@ def _run_real(
 
 
 # ---------------------------------------------------------------------------
-# Isolated gateway (some layers off)
+# Isolated gateway (some layers off, or a forced sandbox)
 # ---------------------------------------------------------------------------
 
 
@@ -198,7 +213,7 @@ def _run_isolated(
         token = isolated_ctx.set(True)  # tag the isolated gateway's log lines
         try:
             with iso.state.session_factory() as iso_db:
-                sync_from_real(real_db, real, iso, iso_db)
+                sync_from_real(real_db, real, iso, iso_db, mirror_freeze=not p.sandbox)
                 agent = iso_db.get(Agent, p.agent.id)
                 if agent is None:  # deleted from the real database mid-call
                     raise UnknownAgent(f"Unknown agent '{p.agent.id}'")
@@ -226,8 +241,19 @@ def _run_isolated(
     return _respond(facts, response, isolated=True, would_be=would_be)
 
 
-def sync_from_real(real_db: Session, real: Gateway, iso: IsolatedGateway, iso_db: Session) -> None:
-    """Bring the isolated gateway in line with the real one (see module docstring)."""
+def sync_from_real(
+    real_db: Session,
+    real: Gateway,
+    iso: IsolatedGateway,
+    iso_db: Session,
+    *,
+    mirror_freeze: bool = True,
+) -> None:
+    """Bring the isolated gateway in line with the real one (see module docstring).
+
+    ``mirror_freeze=False`` (forced sandbox) leaves the real agents' frozen
+    state out, so a rehearsal never inherits an earlier rehearsal's freeze.
+    """
     for agent in real_db.scalars(select(Agent)):
         mirror = iso_db.get(Agent, agent.id)
         if mirror is None:  # an agent registered through the API after seeding
@@ -241,7 +267,7 @@ def sync_from_real(real_db: Session, real: Gateway, iso: IsolatedGateway, iso_db
             )
             iso_db.add(mirror)
             iso_db.flush()  # the policy version below references it
-        if agent.status == "frozen" and mirror.status != "frozen":
+        if mirror_freeze and agent.status == "frozen" and mirror.status != "frozen":
             # One way only: unfreezing stays a human decision on the real agent,
             # and a session's own breaker trip must survive the next sync.
             mirror.status, mirror.frozen_reason = "frozen", agent.frozen_reason

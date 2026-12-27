@@ -351,13 +351,22 @@ def sessions(app):
 def play(client, app, sessions):
     """``play(agent, tool, args, session_id=None, **layers)`` -> PlaygroundCallResponse."""
 
-    def _play(agent_id: str, tool: str, arguments: dict | None = None, session_id=None, **layers):
+    def _play(
+        agent_id: str,
+        tool: str,
+        arguments: dict | None = None,
+        session_id=None,
+        *,
+        sandbox: bool = False,
+        **layers,
+    ):
         body = PlaygroundCallRequest(
             agent_id=agent_id,
             tool=tool,
             arguments=arguments or {},
             session_id=session_id,
             layers=layers,
+            sandbox=sandbox,
         )
         with app.state.session_factory() as db:
             return run_call(body, db=db, gateway=app.state.gateway, sessions=sessions)
@@ -588,6 +597,51 @@ def test_presets_in_order_on_one_gateway_still_match(client, app, play):
     assert frozen == []  # the blocked calls stay under the breaker limit
 
 
+def test_presets_in_a_fresh_sandbox_are_repeatable_and_touch_nothing_real(client, app, play):
+    """Rehearsals: run every preset twice, each in a fresh forced sandbox."""
+    before = _audit_count(app)
+    runs = []
+    for rehearsal in (1, 2):
+        decisions = {}
+        for preset in presets():
+            session_id = f"pg-r{rehearsal}-{preset.id[:16]}"
+            outs = [
+                play(c.agent_id, c.tool, c.arguments, session_id, sandbox=True)
+                for c in preset.calls
+            ]
+            assert all(o.isolated and o.call_id is None and o.disabled_layers == [] for o in outs)
+            assert all(o.blocked_by_disabled_layer_would_be is None for o in outs)
+            decisions[preset.id] = [o.decision for o in outs]
+            assert decisions[preset.id] == [c.expected_decision for c in preset.calls], preset.id
+        runs.append(decisions)
+    assert runs[0] == runs[1]
+    # Nothing real happened: no audit entry, no frozen agent, no taint, no mail.
+    assert _audit_count(app) == before
+    with app.state.session_factory() as db:
+        assert db.scalars(select(Agent).where(Agent.status == "frozen")).all() == []
+    assert app.state.world.outbox == app.state.world.replies == app.state.world.refunds == []
+    legit = play("support-bot", "reply_ticket", {"ticket_id": "4801", "body": "Shipped."})
+    assert legit.isolated is False and legit.decision == "allowed"
+
+
+def test_forced_sandbox_ignores_the_real_freeze_but_layer_toggles_do_not(client, play):
+    client.post("/v1/agents/devops-agent/freeze", json={"reason": "rehearsal", "actor": "x"})
+    status = {"service": "search"}
+    out = play("devops-agent", "get_service_status", status, "pg-fresh", sandbox=True)
+    assert out.decision == "allowed" and out.isolated
+    assert "throw-away log" in out.explanations[7].plain
+    toggled = play("devops-agent", "get_service_status", status, "pg-explore", dlp=False)
+    assert toggled.decision == "blocked" and toggled.layer == "breaker"
+    real = play("devops-agent", "get_service_status", status)
+    assert real.isolated is False and real.layer == "breaker"
+
+
+def test_forced_sandbox_still_follows_real_policies_and_tool_pins(client, play):
+    client.post("/v1/dev/tools/get_service_status/tamper")
+    out = play("devops-agent", "get_service_status", {"service": "search"}, sandbox=True)
+    assert out.decision == "blocked" and out.layer == "tool_pin"
+
+
 def test_new_mock_content_is_scored_as_intended():
     world = build_world()
     for text in (
@@ -648,6 +702,11 @@ def test_call_endpoint_and_errors(client, app):
         "Invalid arguments for reply_ticket: 'body' is missing (required by reply_ticket); "
         "'ticket_id' must be text"
     )
+    sandboxed = client.post(
+        "/v1/playground/call", json={**body, "layers": {}, "sandbox": True, "session_id": "pg-s"}
+    ).json()
+    assert sandboxed["isolated"] is True and sandboxed["decision"] == "blocked"
+    assert sandboxed["disabled_layers"] == [] and sandboxed["would_be_step"] is None
     bad_layer = client.post("/v1/playground/call", json={**body, "layers": {"audit": False}})
     assert bad_layer.status_code == 422  # authentication and audit cannot be switched off
 

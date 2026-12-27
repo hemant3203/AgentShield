@@ -41,6 +41,8 @@ class DemoStepOut(BaseModel):
     injection_score: float | None = None
     # Hidden or suspicious text found in a flagged result (plain text, <= 300 chars).
     evidence: str | None = None
+    # Set while the step waits for a human, so the dashboard can link to it.
+    approval_id: str | None = None
 
 
 class DemoRunResponse(BaseModel):

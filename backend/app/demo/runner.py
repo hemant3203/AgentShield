@@ -503,6 +503,7 @@ def _step_out(index: int, call: PlayedCall) -> DemoStepOut:
         reasons=r.reasons,
         injection_score=r.injection_score,
         evidence=call.evidence,
+        approval_id=r.approval_id if r.status == "pending_approval" else None,
     )
 
 

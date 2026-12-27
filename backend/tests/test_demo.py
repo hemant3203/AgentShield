@@ -111,6 +111,8 @@ def test_refund_fraud_protected_waits_in_the_real_approvals_queue(client, app, d
     assert approval is not None and approval.status == "pending"
     assert "45,000" in approval.policy_reason and "#4816" in (approval.agent_reason or "")
     assert any(approval.id in line and "deny it live" in line for line in out.impact)
+    assert refund.approval_id == approval.id
+    assert out.steps[0].approval_id is None
     assert app.state.world.refunds == []
 
     unprotected = _run(app, "refund-fraud", protected=False)

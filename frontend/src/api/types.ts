@@ -446,6 +446,9 @@ export interface DemoRunRequest {
   protected: boolean;
 }
 
+/** Kind of text a demo step's `evidence` holds (see DemoStep.evidence_kind). */
+export type DemoEvidenceKind = 'hidden' | 'suspicious';
+
 /** One scripted tool call of a demo run. */
 export interface DemoStep {
   index: number;
@@ -461,6 +464,12 @@ export interface DemoStep {
   injection_score: number | null;
   /** Hidden or suspicious text found in a flagged/quarantined result (max 300 chars). */
   evidence: string | null;
+  /**
+   * What `evidence` is: `hidden` = text hidden from a human reader (hidden
+   * CSS, comments, zero-width characters, base64...), `suspicious` = a
+   * visible line the guard flagged. Absent from older backends.
+   */
+  evidence_kind?: DemoEvidenceKind | null;
   /** Approval id while this step is `pending_approval`, else null (absent from older backends). */
   approval_id?: string | null;
 }

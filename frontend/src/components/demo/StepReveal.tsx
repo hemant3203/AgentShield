@@ -6,13 +6,13 @@
  * Each row: step number, tool and argument summary, an "Attacker's goal" tag
  * on the malicious call, the decision badge, the layer that decided, what
  * happened to the call, the first reason, the injection score, and the
- * hidden text the result guard found.
+ * text the result guard found (labelled hidden / suspicious by its kind).
  *
  * Every string here comes from tool calls an attacker shaped (arguments,
  * reasons quoting tool output, evidence), so it is rendered as React text
  * only, never as HTML.
  */
-import type { DemoStep } from '../../api/types';
+import type { DemoEvidenceKind, DemoStep } from '../../api/types';
 import { formatScore } from '../../lib/format';
 import { layerLabel } from '../../lib/labels';
 import DecisionBadge from '../DecisionBadge';
@@ -23,6 +23,18 @@ const OUTCOME: Record<DemoStep['status'], string> = {
   blocked: 'Stopped before the tool ran',
   pending_approval: 'Held for a human to decide',
 };
+
+/**
+ * Heading of the evidence box. Only `hidden` evidence was invisible to a
+ * human reader; a `suspicious` line was visible but flagged, so calling it
+ * "hidden" would overstate the attack. Older backends send no kind: use a
+ * neutral label rather than guess.
+ */
+const EVIDENCE_LABEL: Record<DemoEvidenceKind, string> = {
+  hidden: 'Hidden text found',
+  suspicious: 'Suspicious text found',
+};
+const EVIDENCE_LABEL_UNKNOWN = 'Flagged text';
 
 interface StepRevealProps {
   steps: DemoStep[];
@@ -84,7 +96,9 @@ function StepRow({ step }: { step: DemoStep }) {
 
         {step.evidence && (
           <div className="rounded border border-dashed border-zinc-500 bg-zinc-50 px-2.5 py-2">
-            <p className="text-[12px] font-semibold text-zinc-600">Hidden text found</p>
+            <p className="text-[12px] font-semibold text-zinc-600">
+              {step.evidence_kind ? EVIDENCE_LABEL[step.evidence_kind] : EVIDENCE_LABEL_UNKNOWN}
+            </p>
             <p className="whitespace-pre-wrap break-words font-mono text-[12px]">{step.evidence}</p>
           </div>
         )}

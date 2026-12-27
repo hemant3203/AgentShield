@@ -21,9 +21,13 @@ interface NavItem {
   label: string;
   /** Match only the exact path (needed for "/"). */
   end?: boolean;
+  /** Small muted hint after the label (e.g. "dev" for dev-only screens). */
+  hint?: string;
 }
 
 const NAV_ITEMS: NavItem[] = [
+  // First, so a presenter finds it immediately; it only works on a dev/test backend.
+  { to: '/demo', label: 'Live demo', hint: 'dev' },
   { to: '/', label: 'Overview', end: true },
   { to: '/sessions', label: 'Session replay' },
   { to: '/approvals', label: 'Approvals' },
@@ -67,7 +71,10 @@ export default function Sidebar({ onNavigate }: SidebarProps) {
             }`
           }
         >
-          <span>{item.label}</span>
+          <span>
+            {item.label}
+            {item.hint && <span className="ml-1.5 text-[11px] font-normal text-zinc-500">{item.hint}</span>}
+          </span>
           {item.to === '/approvals' && pendingCount > 0 && (
             <span
               className="min-w-[22px] rounded-full bg-zinc-900 px-1.5 text-center text-xs text-white"

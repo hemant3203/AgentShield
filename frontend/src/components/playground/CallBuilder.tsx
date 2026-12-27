@@ -44,9 +44,10 @@ const CAPABILITY_LABEL: Record<Capability, string> = {
 const SELECT_CLASSES =
   'min-h-touch w-full rounded-md border border-zinc-400 bg-white px-3 text-[14px] disabled:cursor-not-allowed disabled:opacity-60';
 
+/** Short enough for a narrow select; the agent id is shown under it. */
 function agentOptionLabel(agent: PlaygroundAgent): string {
   const frozen = agent.status === 'frozen' ? ' · FROZEN' : '';
-  return `${agent.name} (${agent.id}) · ${agent.tier}${frozen}`;
+  return `${agent.name} · ${agent.tier}${frozen}`;
 }
 
 /** Title for a send error, by status: the backend's `detail` follows it. */
@@ -81,7 +82,7 @@ export default function CallBuilder({ catalog, draft, sending, sandbox, onSend, 
 
   return (
     <form onSubmit={onSubmit} className="flex flex-col gap-4" noValidate>
-      <div className="grid gap-4 sm:grid-cols-2">
+      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-1 2xl:grid-cols-2">
         <div className="flex flex-col gap-1">
           <label htmlFor="pg-agent" className="text-[13px] font-semibold">
             Act as agent
@@ -101,7 +102,8 @@ export default function CallBuilder({ catalog, draft, sending, sandbox, onSend, 
           </select>
           {agent && (
             <p className="text-[12px] text-zinc-600">
-              Tier {agent.tier} ({TIER_HINT[agent.tier]}) · {agent.allowed_tools.length} allowed tools
+              <span className="font-mono">{agent.id}</span> · tier {agent.tier} ({TIER_HINT[agent.tier]}) ·{' '}
+              {agent.allowed_tools.length} allowed tools
               {agent.status === 'frozen' && (
                 <span className="mt-1 block font-semibold text-zinc-900">
                   Frozen by the kill switch: every call stops at checkpoint 2 (circuit breaker). Try it.

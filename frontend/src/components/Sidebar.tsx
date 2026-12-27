@@ -29,6 +29,7 @@ interface NavItem {
 const NAV_ITEMS: NavItem[] = [
   // First, so a presenter finds it immediately; it only works on a dev/test backend.
   { to: '/demo', label: 'Live demo', hint: 'dev' },
+  { to: '/playground', label: 'Playground', hint: 'dev' },
   { to: '/', label: 'Overview', end: true },
   { to: '/sessions', label: 'Session replay' },
   { to: '/approvals', label: 'Approvals' },

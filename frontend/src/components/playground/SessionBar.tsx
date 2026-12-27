@@ -4,7 +4,13 @@
  * Calls in one session share history, and three layers decide from that
  * history: taint (a poisoned read makes later outbound calls suspicious),
  * the circuit breaker (repeated violations freeze the agent) and approvals.
- * That is why chaining calls matters, and why a clean slate is one click.
+ * That is why chaining calls matters.
+ *
+ * "New session" only gives a clean slate in the sandbox. On the real gateway
+ * taint (30-minute window) and breaker counts belong to the AGENT, not the
+ * session, so a new session id does not clear them; only "Reset demo" (or
+ * waiting / unfreezing) does. The text below says so instead of promising a
+ * clean slate it cannot give.
  *
  * The session id is assigned by the backend on the first call (it starts
  * with "pg-"), so before that the bar says the session starts with the
@@ -51,7 +57,9 @@ export default function SessionBar({ sessionId, calls, onNewSession, resetting, 
       <p className="text-[12px] text-zinc-600">
         Calls in one session share their history, like a real agent working on one task: reading a poisoned email
         makes later outbound calls suspicious (taint), repeated violations can freeze the agent (circuit breaker),
-        and held calls wait in approvals. Start a new session for a clean slate.
+        and held calls wait in approvals. A new session starts the sandbox from scratch. On the real gateway the
+        agent keeps its history (taint lasts 30 minutes, violations count per agent): use Reset demo on the Live demo
+        page for a fully clean start.
       </p>
       {error && <ErrorState error={error} title="Could not clear the old sandbox session" compact />}
     </div>

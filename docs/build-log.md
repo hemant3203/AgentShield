@@ -18,7 +18,8 @@ How fixes were made: a code reviewer read each finished part and reported
 numbered findings; the builder of that part fixed them in small `fix(...)`
 commits whose body names the finding and how it was found, each with a
 regression test; the manager re-ran the tests and the red-team gate and
-merged. Phases 4 and 7 are that loop for the dashboard and the backend.
+merged. Phases 4 and 7 are that loop for the dashboard and the backend,
+Phase 11 for the live demo and Phase 13 for the Playground.
 Sections in earlier phases describe the code as it was at that commit (for
 example, taint was session-only until `7556c0a`).
 
@@ -40,7 +41,9 @@ frontend commands from `frontend/`. Commands are written for PowerShell;
 | 8 Integration | `da9148c` to `d8ec7ac` | reply_ticket gap, .env lookup, compose settings, dashboard follow-ups |
 | 9 Documentation refresh | `732721e` to `098bbec` | docs updated to match the fixes |
 | 10 Live demo | `a3f6ecb` to `b88a1c8` | side-by-side attack demo for presentations, scanner, reset, one-command launcher, presenter script |
-| 11 Live demo review fixes and hardening | `2b9e134` to `e6a8a0d` | code-review fixes for the demo (locking, regex timing, breaker, reset atomicity, log tags, evidence kind, accessibility), loopback-only ports, auto-restart |
+| 11 Live demo review fixes and hardening | `2b9e134` to `ad3caba` | code-review fixes for the demo (locking, regex timing, breaker, reset atomicity, log tags, evidence kind, accessibility), loopback-only ports, auto-restart, docs |
+| 12 Dark mode and Playground | `62f4109` to `84606c5` | light / dark / system theme; the Playground: any call as any agent, plain-English checkpoints, layer switches in a sandbox, 9 real-life cases |
+| 13 Playground review rounds | `b88aec9` to `11a5e7c`, then the docs | contract-gap round (repeatable sandbox cases, expected decisions) and review-fix round (would-be outcome, server-off layers, reset race, pins, honest explanations, quiet sandbox logs) |
 
 ---
 
@@ -1123,6 +1126,398 @@ behave as documented in [demo-script.md](demo-script.md).
 - **Verify:** sending SIGSEGV to uvicorn logged "Fatal Python error:
   Segmentation fault" with thread stacks, RestartCount went to 1 and the
   gateway was healthy again after about 3.6 s.
+
+### Documentation for Phase 11
+
+- `2909433` docs: add review-fix and hardening phases to the build log:
+  Phase 11 of this log.
+- `ad3caba` docs: update presenter guide and threat model for demo
+  hardening: loopback ports, the one-run lock, the crash issue and the
+  restart behaviour in the README, architecture, presenter script and
+  threat model.
+
+## Phase 12: Dark mode and Playground
+
+Goal: make the dashboard comfortable on any projector (a dark theme) and
+let a manager or judge *try* AgentShield instead of watching a script.
+The Playground sends any tool call as any agent, explains every
+checkpoint in one plain sentence, lets them switch layers off (in a
+sandbox, never on the real gateway) and runs real-life cases whose
+outcome is promised before they run. Everything is dev/test only.
+
+Order of work: contract first (`62f4109`), then three parallel tracks:
+dark mode (`53018e9` to `c4b1c62`), the Playground screen (`9c2d63f` to
+`f0343a1`, built against contract section 9 before the backend existed)
+and the Playground backend (`5b8fff5` to `84606c5`). While building, the
+frontend asked for fields the contract lacked (`would_be_step`,
+`expected_decision` per preset call); the backend added them to section 9
+in `2c4908f` and `3dc5437`. Phase 13 is the review loop that followed.
+
+### `62f4109` docs(api): define the playground simulator endpoints
+
+- **What:** contract section 9: `GET /v1/playground/catalog`,
+  `GET /v1/playground/presets`, `POST /v1/playground/call` (optional
+  `layers`), `POST /v1/playground/sessions/{id}/reset`; all layers on runs
+  on the real gateway, any layer off on an isolated gateway.
+- **Why:** contract first, so the screen and the backend could be built
+  in parallel, as in Phases 1 and 10.
+- **Verify:** read [api-contract.md](api-contract.md), section 9.
+
+### `53018e9` feat(frontend): make the colour palette themeable with CSS variables
+
+- **What:** `tailwind.config.js` redefines `zinc`, `blue`, `red`,
+  `emerald`, `amber` (50-950) and `white` as `rgb(var(--color-...) /
+  <alpha-value>)`; light values generated from Tailwind's defaults;
+  `darkMode: 'class'`; the default ring colour pinned to blue-500.
+- **Why:** one set of dark variables re-colours every existing and future
+  component, instead of `dark:` variants on hundreds of class names.
+- **Verify:** `npm run lint; npm run build`. The builder compared the
+  built CSS (identical after substituting the variables back) and
+  before/after screenshots: no visual change in light mode.
+
+### `4b16eb5` feat(frontend): add dark theme colours and theme toggle
+
+- **What:** `:root.dark` values in `src/index.css` (tuned by role, accent
+  scales mirrored); `public/theme-init.js` sets the class before the first
+  paint; `useTheme` (light / dark / system, `localStorage`
+  `agentshield.theme`, follows the OS and other tabs); `ThemeToggle` in
+  the sidebar footer.
+- **Why:** a white dashboard glares in dark rooms and on projectors, and
+  many people run their OS in dark mode.
+- **Verify:** `npm run dev`; use **Theme** at the bottom of the sidebar;
+  reload in Dark: no white flash.
+
+### `300b5e7` fix(frontend): make hard-coded colours and accents readable in dark mode
+
+- **What:** a fixed dark scrim for modals (`dark:bg-black/60`), card-
+  coloured text fields in dark mode, a favicon that turns light on dark
+  tab bars; contrast notes in `index.css` set to measured values.
+- **Why:** found in a screen-by-screen dark-mode check: the modal backdrop
+  had turned into a near-white veil and native inputs looked off-palette.
+- **Verify:** pick Dark, open "Register agent" on Agents & policies (the
+  page dims), type in any field.
+
+### `c4b1c62` docs(frontend): document theming and dark mode
+
+- **What:** "Theming and dark mode" in `frontend/README.md`: how it works,
+  a colour-role table with light and dark values and contrast, rules for
+  new components.
+- **Why:** dark mode only keeps working if new screens use the themed
+  palettes with the same roles; the Playground was being built next.
+- **Verify:** read the section.
+
+### `9c2d63f` feat(frontend): add playground API client and types
+
+- **What:** "9. Playground" types in `src/api/types.ts` and
+  `src/api/playground.ts` for the four endpoints; layer switches are sent
+  as "only the layers that are off".
+- **Why:** a typed client first, so the screen is built on the contract.
+- **Verify:** `npm run lint; npm run build`.
+
+### `e6c401f` feat(frontend): add playground call builder with layer switches
+
+- **What:** `CallBuilder` (agent, tool grouped into allowed / not
+  allowed, one field per parameter, **Fill example**, **Raw JSON**),
+  `ParamField`, `useCallDraft`, `LayerSwitches` with the sandbox banner,
+  `SessionBar`.
+- **Why:** a non-technical judge needs a form that explains itself; a
+  forbidden tool is a valid experiment, so it stays selectable.
+- **Verify:** `npm run lint; npm run build` (wired up in `b947721`).
+
+### `f1327ac` feat(frontend): add animated checkpoint pipeline view for playground results
+
+- **What:** `PipelineView` / `CheckpointCard` reveal the 8 checkpoints one
+  by one (pass / fail / warn / skip as icon, colour and word; switched-off
+  layers dashed); `ResultPanel` with the verdict, where it ran, the "would
+  have been blocked at checkpoint N" callout with a button to turn the
+  layer back on, and the tool result as text.
+- **Why:** the audience must see *where* a call stopped and *why*, in
+  their own words.
+- **Verify:** `npm run lint; npm run build`.
+
+### `c6623cb` feat(frontend): add real-life cases to the playground
+
+- **What:** `PresetList` (category, OWASP tag, real-world sentence,
+  expected outcome, **Run case**, **Load into editor**), `usePresetRun`
+  (calls in order in one session), `PresetRun` with "Expected vs what
+  happened".
+- **Why:** judges trust a demo about something they recognise, with the
+  outcome promised before it runs.
+- **Verify:** `npm run lint; npm run build`.
+
+### `b947721` feat(frontend): add playground route, navigation and session history
+
+- **What:** `/playground` after Live demo in the sidebar; `PlaygroundPage`
+  (Build a call, Protections, What happened, This session's calls,
+  Real-life cases, presenter mode); `usePlaygroundSession`; `CallHistory`;
+  a 404 catalog shows how to enable dev mode.
+- **Why:** puts the pieces together; the agent option was shortened
+  ("Support bot · T2") after the visual check found it truncated.
+- **Verify:** with a dev backend, open `/playground`, send the example
+  `send_email`, change `to` to `attacker@evil.com` (blocked at 3), switch
+  the policy engine off and send again.
+
+### `f0343a1` docs(frontend): document the playground screen
+
+- **What:** "Playground (`/playground`)" in `frontend/README.md`: each
+  panel, sandbox vs real gateway, the cases, a short live script, where
+  the code lives.
+- **Why:** the README is where a presenter and the next developer look
+  first.
+- **Verify:** read the section.
+
+### `5b8fff5` feat(tools): describe tool parameters and example arguments in the registry
+
+- **What:** `ToolParam` and `ToolSpec.parameters` /
+  `example_arguments`; `validate_arguments()` returns readable problems
+  ("'body' is missing (required by send_email)", "'amount' must be a
+  finite number"). Not part of the pinned description hash.
+- **Why:** the form needs each tool's parameters; keeping them on the
+  `ToolSpec`, with a test that binds them to the real handler signature,
+  stops them drifting from the code.
+- **Verify:** `pytest -q tests/test_tools.py`
+
+### `8b110ef` feat(playground): add catalog and plain-English checkpoint explanations
+
+- **What:** `app/playground/catalog.py` (agents and allowed tools from the
+  active policy, tools from the registry, 7 layers, 8 checkpoints, one
+  plain sentence each); `explain.py` (one sentence per step from the real
+  status, detail, reasons and the agent's policy; a summary).
+- **Why:** the audience is not engineers: "support-bot may only email
+  company.com addresses, and evil.com is outside." A failed step never
+  gets generic filler.
+- **Verify:** `pytest -q tests/test_playground.py`
+
+### `2c4908f` feat(playground): run calls on the real or an isolated gateway with layer toggles
+
+- **What:** `runner.py` routes all-on calls to the real gateway
+  (`Gateway.call_tool` gains `auth_detail`: "playground acts as <agent>
+  (dev only)") and layer-off calls to the session's `IsolatedGateway`
+  (`sessions.py`, `isolated.py`), which mirrors the real policies, a real
+  freeze (one way) and tampered descriptions before each call;
+  `Gateway.precheck` (steps 2-5 dry, with taint) answers "what would all
+  layers have done?" without executing twice. Sessions: cap 20, 30 min
+  idle, per-session lock. Contract: `would_be_step`, sandbox approvals,
+  separate histories.
+- **Why:** switching a layer off on the real gateway would weaken it for
+  every agent and let an attack really "email" data.
+- **Verify:** `pytest -q tests/test_playground.py`
+
+### `3dc5437` feat(playground): add real-life preset scenarios
+
+- **What:** 9 presets (`presets.py`) with a real-world sentence, the
+  expected outcome and `expected_decision` per call; new synthetic mock
+  content (poisoned email msg-776, tickets #4817-#4819, a poisoned FAQ
+  page). Contract: `calls[].expected_decision`, ids and order.
+- **Why:** recognisable stories; the tests run every preset on a fresh
+  gateway and all of them in order, so the promised decisions cannot
+  drift. No policy was loosened to make a story work; red-team results are
+  unchanged.
+- **Verify:** `pytest -q tests/test_playground.py -k preset`
+
+### `84606c5` feat(api): expose playground endpoints in dev and test
+
+- **What:** `api/routes/playground.py`; mounted in `main.py` only for
+  `dev`/`test`, behind the optional admin token; `app.state.playground`
+  created with the router and closed on shutdown; 404 / 422 mapped from
+  the runner; the reset path checks the session-id pattern. Backend
+  README: 446 tests.
+- **Why:** a playground call acts as an agent without its key, which must
+  never exist in production.
+- **Verify:** `pytest -q tests/test_playground.py`; by hand, the
+  PowerShell example in the [backend README](../backend/README.md#playground-devtest-only).
+
+## Phase 13: Playground review rounds
+
+Two rounds of the builder → reviewer → fix loop (as in Phases 4, 7 and
+11), each finding its own commit:
+
+1. **Contract-gap round** (`b88aec9` to `8a2a1ed`). Putting the screen and
+   the backend together showed what the contract did not cover yet: cases
+   run on the real gateway were not repeatable (the first poisoned case
+   tainted support-bot for 30 minutes, and a second rehearsal froze it),
+   and the screen still guessed expected outcomes from a sentence. The
+   backend added `sandbox: true`; the screen switched to
+   `expected_decision` / `would_be_step` and runs cases in a fresh
+   sandbox.
+2. **Review-fix round** (`4fc9e66` to `11a5e7c`). The reviewer read the
+   Playground (backend and screen) and the theme code; each finding (wrong verb in
+   the "would have been" callout, layers disabled on the server shown as
+   on, a send racing "New session", Raw JSON silently changed by the
+   form, old Safari, contrast, overclaimed consequences, stale pins in the
+   sandbox, noisy sandbox logs) became one `fix` commit, plus one `feat`
+   for the missing `would_be_outcome` field.
+
+What the manager verified on the Docker/Postgres stack afterwards: 455
+backend tests pass; frontend lint and build are clean; the red-team table
+is unchanged (ASR 100 -> 0, Held 16.1, utility 100, FPR 0). The catalog
+lists 4 agents, 14 tools, 7 switchable layers and 8 checkpoints. All 9
+real-life cases match their `expected_decision` in fresh sandboxes, twice
+in a row, and leave the real audit log and agents untouched. support-bot's
+`reply_ticket` with an Aadhaar number is allowed in the sandbox with DLP
+off ("with all layers on it would have been blocked at checkpoint 4
+(Argument guard)") and blocked on the real gateway with every layer on.
+Bad input gets a readable 422.
+
+### `b88aec9` feat(playground): let callers force a sandbox run with all layers on
+
+- **What:** `"sandbox": true` runs the call in the session's isolated
+  gateway with every layer on. A forced sandbox copies policies and
+  tampered descriptions but **not** the real freeze; layer-off calls keep
+  mirroring the freeze. Contract section 9 recommends it for presets with a
+  fresh session id.
+- **Why:** on the real gateway the first poisoned case tainted support-bot
+  agent-wide for 30 minutes and two rehearsals froze it before the real
+  demo.
+- **Verify:** `pytest -q tests/test_playground.py -k sandbox` (every
+  preset twice in fresh sandboxes: same decisions, nothing real touched).
+
+### `20a0309` feat(frontend): compare playground cases by expected decision
+
+- **What:** `compareCase()` compares each call's decision with its
+  `expected_decision` (the sentence parser stays only as a fallback);
+  rows show "✓ expected blocked"; the card list shows the expected
+  decision per call up front; the callout takes its checkpoint from
+  `would_be_step`.
+- **Why:** reading outcome words from a sentence was a guess; the backend
+  now sends the real data.
+- **Verify:** `npm run lint; npm run build`; run "invoice-bank-change".
+
+### `1e84c1f` feat(frontend): run real-life cases in a fresh sandbox
+
+- **What:** **Run case** sends every call with `sandbox: true` in a fresh
+  session, all protections on; **Run with my switches (N off)** plays it
+  with the user's switches off; an older backend that ignores the flag is
+  reported plainly.
+- **Why:** a case is a story and must tell the same story every time
+  without touching real agents.
+- **Verify:** run "invoice-bank-change" twice: both match and support-bot
+  stays active on the Agents page.
+
+### `8a2a1ed` fix(frontend): keep the playground warning dot readable in dark mode
+
+- **What:** the amber "!" dot uses `dark:text-white` (dark on amber) in
+  dark mode.
+- **Why:** found by checking the Playground in Dark: the "!" almost
+  disappeared.
+- **Verify:** Theme: Dark, run "invoice-bank-change": checkpoint 7's "!"
+  is visible.
+
+### `4fc9e66` fix(frontend): phrase the would-be callout from the reported outcome
+
+- **What:** the callout's verb comes from `would_be_outcome` (guess only
+  for older backends); when the stopping layer was not switched off, it
+  says "With all protections on, ..." instead of "With <layer> on".
+- **Why:** found in code review: taint can block, not only hold, and
+  "With Approval gate on" read as if the user had switched it off.
+- **Verify:** switch only the policy engine off and send a call the
+  policy would hold: the callout starts "With all protections on".
+
+### `bdd9415` fix(frontend): show protections that are off on the server
+
+- **What:** a layer with catalog `enabled: false` is drawn off and locked
+  ("Locked: switched off on the server") and named in the banner; it is
+  not sent as a switch.
+- **Why:** found in review: with a layer disabled in the settings the
+  screen still said "All protections on", the one claim a trust demo must
+  never get wrong.
+- **Verify:** with a catalog layer `"enabled": false`, the switch is
+  locked and a call with the other switches on still goes to the real
+  gateway.
+
+### `7110c3c` fix(frontend): prevent sends during a playground session reset
+
+- **What:** a session generation counter drops replies from before a
+  reset; Send is disabled and says "Starting a new session…" meanwhile.
+- **Why:** found in code review: a call sent during "New session" brought
+  the old session id (and its history) back.
+- **Verify:** with a switch off, click **New session** and try to send at
+  once: the button waits, the next call gets a new session id.
+
+### `f3d2e7a` fix(frontend): small playground and theme robustness fixes
+
+- **What:** Raw JSON with empty strings or lists stays in the JSON editor;
+  `lib/mediaQuery.ts` falls back to `addListener` (Safari < 14); the
+  theme re-reads its preference when another tab clears storage; the off
+  switch track is zinc-500.
+- **Why:** three review findings: switching to the form silently changed
+  the call, old Safari blanked the whole app, and "off" was about 1.5:1
+  against the card.
+- **Verify:** in Raw JSON type `{"to": [], "subject": "", "body": "x"}`
+  and press Form: refused with an explanation.
+
+### `a2b7dba` fix(frontend): keep locked protection switches at full contrast
+
+- **What:** a locked switch keeps full opacity (only the busy state
+  fades).
+- **Why:** found while checking the previous fixes: `disabled:opacity-50`
+  undid the contrast fix exactly where "this protection is off" matters
+  most.
+- **Verify:** a locked switch looks like a user-switched-off one in both
+  themes.
+
+### `4d67d54` feat(playground): report what a disabled layer would have done
+
+- **What:** `would_be_outcome` (`blocked` | `held` | `flagged` | `null`)
+  next to `would_be_step`; contract section 9.
+- **Why:** the runner knew the outcome but dropped it, so the screen had to
+  guess the verb (a ₹5,000 refund with the policy engine off would be
+  *held*; taint holds or blocks depending on the policy).
+- **Verify:** `pytest -q tests/test_playground.py -k would_be_outcome`
+
+### `f549532` fix(playground): only explain consequences that actually apply
+
+- **What:** "its outgoing messages are now restricted" only when taint is
+  on for that agent (and says whether they need approval or are refused);
+  in a sandbox the owner "would be alerted (not in this sandbox)".
+- **Why:** found in review: the sentence was always shown, even with
+  taint off, and a sandbox alerts nobody. The playground must not
+  overclaim.
+- **Verify:** `pytest -q tests/test_playground.py -k consequences`
+
+### `c65a0b2` fix(playground): mirror real tool pins into the sandbox
+
+- **What:** `sync_from_real` also copies each real tool pin (hash, who,
+  when) after mirroring the descriptions.
+- **Why:** found in review: after a rug pull was reviewed and
+  re-pinned on the real gateway, the sandbox still blocked the tool at
+  checkpoint 6, disagreeing with the real system on a layer the user had
+  not switched off.
+- **Verify:** `pytest -q tests/test_playground.py -k re_pin`
+
+### `127c3bd` fix(playground): show layers disabled on the server
+
+- **What:** an allowed call's summary names every skipped layer and where
+  it was switched off ("Allowed with Argument guard (DLP) switched off in
+  the server settings."); the catalog reports `layers[].enabled`.
+- **Why:** found in review: with `AGENTSHIELD_ENABLE_DLP=false` the
+  summary claimed the call "passed every checkpoint".
+- **Verify:** `pytest -q tests/test_playground.py -k server`
+
+### `11a5e7c` fix(playground): quieter sandbox logging
+
+- **What:** the would-be dry check uses `pin_status` (no second rug-pull
+  WARNING); owner notifications from isolated gateways are logged at INFO
+  with `isolated=True`; `sessions.py` documents the lazy idle sweep;
+  backend README: 455 tests.
+- **Why:** found in review: sandbox runs looked like real incidents
+  in the server log.
+- **Verify:** `pytest -q tests/test_playground.py -k logging`
+
+### Documentation for the Playground and dark mode
+
+- `e1bcae5` docs: add playground and dark mode to the presenter guide:
+  section 4 of [demo-script.md](demo-script.md) (click path, the 9 cases,
+  experiments, pitfalls), where it fits in the 5- and 10-minute shows, the
+  API key and circuit breaker in plain words, theme tips, Q&A, backup
+  plan.
+- `c23c13d` docs: document the playground and dark mode in README and
+  architecture: README, [architecture.md](architecture.md) (Playground
+  design, theming), [threat_model.md](threat_model.md) v1.3, the
+  `playground` scope in CONTRIBUTING, the backend README's Playground
+  section.
+- docs: extend build log with playground and dark mode: Phases 12 and 13
+  of this log (this commit).
 
 When you add a commit, add a section here in the same style (or at least for
 every `feat` and `fix`), so the log stays the map of the history.

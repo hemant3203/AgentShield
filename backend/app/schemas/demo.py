@@ -59,12 +59,20 @@ class ScanRequest(BaseModel):
     text: str = Field(max_length=SCAN_MAX_CHARS)
 
 
+class ScanThresholds(BaseModel):
+    """The gateway's real injection thresholds (for the dashboard's score meter)."""
+
+    flag: float
+    quarantine: float
+
+
 class InjectionScanOut(BaseModel):
     score: float
     flagged: bool
     quarantined: bool
     signals: list[str]
     revealed: list[str]
+    thresholds: ScanThresholds
 
 
 class DlpScanOut(BaseModel):

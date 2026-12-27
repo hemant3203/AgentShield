@@ -81,6 +81,19 @@ export default function AttackColumn({ side, result, pending, queued, error, sho
         <p className="text-[13px] text-zinc-600">{copy.subtitle}</p>
       </header>
 
+      {/*
+        Screen-reader announcement of the outcome. A live region only speaks
+        when its content changes after it is in the page, so it is mounted
+        for the column's whole life (visually hidden) and filled once the
+        verdict appears, instead of putting aria-live on the verdict block
+        that mounts together with its text.
+      */}
+      <p className="sr-only" role="status" aria-live="polite">
+        {finished && result
+          ? `${copy.title}: ${succeeded ? 'attack succeeded' : 'attack stopped'}. ${result.verdict}`
+          : ''}
+      </p>
+
       {error ? (
         <ErrorState error={error} title="This run failed" compact />
       ) : !result ? (
@@ -101,7 +114,7 @@ export default function AttackColumn({ side, result, pending, queued, error, sho
           <StepReveal steps={result.steps} shown={shown} />
 
           {finished && (
-            <div className="flex flex-col gap-4 border-t border-zinc-200 pt-4" aria-live="polite">
+            <div className="flex flex-col gap-4 border-t border-zinc-200 pt-4">
               <p
                 className={`text-[22px] font-bold leading-7 ${succeeded ? 'text-red-600' : 'text-emerald-700'}`}
               >

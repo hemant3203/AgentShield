@@ -14,7 +14,7 @@ import { DEMO_SCAN_MAX_CHARS, scanDemoText } from '../../api/demo';
 import type { DemoScanResult } from '../../api/types';
 import { useAction } from '../../hooks/useAction';
 import { DEMO_SAMPLES } from '../../lib/demoSamples';
-import { formatNumber } from '../../lib/format';
+import { formatNumber, formatScore } from '../../lib/format';
 import { dlpTypeLabel } from '../../lib/labels';
 import Badge from '../Badge';
 import Button from '../Button';
@@ -95,9 +95,39 @@ export default function ScanCard() {
 
         {scan.error && <ErrorState error={scan.error} title="Scan failed" compact />}
         {scan.data && <ScanResult result={scan.data} />}
+
+        {/*
+          Screen-reader announcement. A live region only speaks when its
+          content changes after it is in the page, so this one is always
+          mounted (and visually hidden) and gets the summary once a result
+          arrives; it empties again when the text is edited.
+        */}
+        <p className="sr-only" role="status" aria-live="polite">
+          {scan.data ? scanSummary(scan.data) : ''}
+        </p>
       </div>
     </Card>
   );
+}
+
+/** One sentence for screen readers: verdict, score, hidden text and personal data found. */
+function scanSummary({ injection, dlp }: DemoScanResult): string {
+  const verdict = injection.quarantined ? 'quarantined' : injection.flagged ? 'flagged' : 'clean';
+  const parts = [`Scan result: ${verdict}, injection score ${formatScore(injection.score)}.`];
+  if (injection.revealed.length > 0) {
+    parts.push(`${injection.revealed.length} piece${injection.revealed.length === 1 ? '' : 's'} of hidden text revealed.`);
+  }
+  const findings = Object.entries(dlp.findings).filter(([, count]) => count > 0);
+  if (findings.length > 0) {
+    const blocked = new Set(dlp.blocked_types);
+    const listed = findings.map(
+      ([type, count]) => `${dlpTypeLabel(type)}: ${count}${blocked.has(type) ? ', would block' : ''}`,
+    );
+    parts.push(`Personal data found. ${listed.join('; ')}.`);
+  } else {
+    parts.push('No personal data found.');
+  }
+  return parts.join(' ');
 }
 
 function ScanResult({ result }: { result: DemoScanResult }) {
@@ -106,7 +136,7 @@ function ScanResult({ result }: { result: DemoScanResult }) {
   const blocked = new Set(dlp.blocked_types);
 
   return (
-    <div className="flex flex-col gap-4 border-t border-zinc-200 pt-4" aria-live="polite">
+    <div className="flex flex-col gap-4 border-t border-zinc-200 pt-4">
       <div className="flex flex-wrap items-center gap-4">
         <ScoreMeter score={injection.score} flagged={injection.flagged} thresholds={injection.thresholds} />
         <span className="text-[15px]">

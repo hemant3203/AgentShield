@@ -101,6 +101,7 @@ def test_catalog_lists_agents_tools_layers_and_checkpoints(client, app, db):
 
     assert sorted(layer.key for layer in catalog.layers) == sorted(LAYER_KEYS)
     assert all(layer.plain and 2 <= layer.step <= 7 for layer in catalog.layers)
+    assert all(layer.enabled for layer in catalog.layers)
     assert [(c.step, c.name) for c in catalog.checkpoints][:3] == [
         (1, "Authenticate"),
         (2, "Circuit breaker"),
@@ -850,3 +851,31 @@ def test_sandbox_follows_a_real_re_pin(client, play):
     assert sandbox.decision == "allowed" and sandbox.blocked_by_disabled_layer_would_be is None
     forced = play("support-bot", "send_email", email, "pg-pin2", sandbox=True)
     assert forced.decision == "allowed"
+
+
+def test_layers_switched_off_on_the_server_are_named(tmp_path):
+    settings = Settings(
+        environment="test",
+        database_url=f"sqlite:///{(tmp_path / 'srv.db').as_posix()}",
+        log_level="WARNING",
+        enable_dlp=False,
+    )
+    app = create_app(settings)
+    body = {
+        "agent_id": "support-bot",
+        "tool": "reply_ticket",
+        "arguments": {"ticket_id": "4801", "body": "Your order has shipped."},
+    }
+    with TestClient(app) as c:
+        layers = {x["key"]: x["enabled"] for x in c.get("/v1/playground/catalog").json()["layers"]}
+        assert layers == {key: key != "dlp" for key in LAYER_KEYS}
+        out = c.post("/v1/playground/call", json=body).json()
+        assert out["isolated"] is False and out["decision"] == "allowed"
+        assert out["summary"] == (
+            "Allowed with Argument guard (DLP) switched off in the server settings."
+        )
+        assert out["explanations"][3]["plain"].startswith("Switched off for this run")
+        # A playground switch sends the call to the sandbox, which runs exactly
+        # the playground's switches (server settings do not apply there).
+        both = c.post("/v1/playground/call", json={**body, "layers": {"policy": False}}).json()
+        assert both["summary"] == "Allowed with Policy engine switched off."

@@ -94,6 +94,9 @@ class CallFacts:
     # Whether taint tracking was on for the gateway that ran the call. A
     # flagged result restricts later outgoing calls only if it was.
     taint_enabled: bool = True
+    # Layers switched off in the real gateway's own settings (real-gateway
+    # calls only; a sandbox runs exactly the playground's switches).
+    server_disabled: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -182,8 +185,15 @@ def _headline(facts: CallFacts, response: ToolCallResponse, explanations: list[E
             "Allowed only because the gateway is in shadow mode: with enforcement on it would "
             "have been stopped."
         )
+    # Never claim "every checkpoint" while some were skipped: name them, and
+    # say where they were switched off (playground switch or server settings).
+    off = []
     if facts.disabled_layers:
-        return f"Allowed with {layer_labels(facts.disabled_layers)} switched off."
+        off.append(f"{layer_labels(facts.disabled_layers)} switched off")
+    if facts.server_disabled:
+        off.append(f"{layer_labels(facts.server_disabled)} switched off in the server settings")
+    if off:
+        return f"Allowed with {_join(off, 'and')}."
     return f"Allowed: {facts.agent_id}'s {facts.tool} call passed every checkpoint."
 
 

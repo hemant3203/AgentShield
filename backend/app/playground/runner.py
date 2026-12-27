@@ -193,6 +193,9 @@ def _run_real(
         policy=gateway.active_policy(db, p.agent.id),
         isolated=False,
         taint_enabled=gateway.settings.enable_taint,
+        server_disabled=tuple(
+            layer.key for layer in LAYERS if not getattr(gateway.settings, layer.setting)
+        ),
     )
     return _respond(facts, response, isolated=False, would_be=None)
 

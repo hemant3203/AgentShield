@@ -59,6 +59,9 @@ class LayerOut(BaseModel):
     label: str
     step: int
     plain: str
+    # On in the real gateway's settings (AGENTSHIELD_ENABLE_*). A layer that is
+    # off here is skipped on the real gateway whatever the playground switch says.
+    enabled: bool
 
 
 class CheckpointOut(BaseModel):

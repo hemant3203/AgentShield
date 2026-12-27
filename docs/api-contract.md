@@ -448,7 +448,7 @@ Everything the playground form needs, in one call.
     "example_arguments": {"to": ["customer@company.com"], "subject": "Your ticket", "body": "Hello ..."}
   }],
   "layers": [
-    {"key": "policy", "label": "Policy engine", "step": 3, "plain": "Checks the agent's rule book: which tools, which recipients, which amounts."}
+    {"key": "policy", "label": "Policy engine", "step": 3, "plain": "Checks the agent's rule book: which tools, which recipients, which amounts.", "enabled": true}
   ],
   "checkpoints": [
     {"step": 1, "name": "Authenticate", "plain": "Is this a real, registered agent? Checks its API key."}
@@ -457,6 +457,7 @@ Everything the playground form needs, in one call.
 ```
 - `parameters[].type`: `string` · `text` (multi-line) · `string_list` · `number` · `integer`.
 - `layers[].key` (fixed): `policy`, `dlp`, `injection`, `taint`, `approvals`, `breaker`, `tool_pins` (the gateway's `enable_*` toggles). Authentication and audit cannot be switched off.
+- `layers[].enabled` (`bool`): the layer is on in the real gateway's settings (`AGENTSHIELD_ENABLE_*`). A layer that is off there is skipped on the real gateway whatever the playground switch says, and the call's `summary` names it ("Allowed with Argument guard (DLP) switched off in the server settings."). Sandbox calls run exactly the playground's switches; server settings do not apply there.
 - `checkpoints`: the 8 fixed steps (same numbers/names as `Step`) with one plain-English sentence each.
 
 ### `GET /v1/playground/presets`

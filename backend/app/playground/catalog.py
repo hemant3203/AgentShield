@@ -149,7 +149,13 @@ def build_catalog(db: Session, gateway: Gateway) -> CatalogResponse:
         agents=agents,
         tools=[tool_out(spec) for spec in gateway.registry.all()],
         layers=[
-            LayerOut(key=layer.key, label=layer.label, step=layer.step, plain=layer.plain)
+            LayerOut(
+                key=layer.key,
+                label=layer.label,
+                step=layer.step,
+                plain=layer.plain,
+                enabled=bool(getattr(gateway.settings, layer.setting)),
+            )
             for layer in LAYERS
         ],
         checkpoints=[

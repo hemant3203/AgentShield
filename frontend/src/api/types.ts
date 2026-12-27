@@ -521,3 +521,142 @@ export interface DemoResetResponse {
   /** Number of demo agents re-seeded. */
   agents: number;
 }
+
+// ---------------------------------------------------------------------------
+// 9. Playground (dev/test only)
+// ---------------------------------------------------------------------------
+
+/**
+ * The layers the playground can switch off: the gateway's `enable_*`
+ * toggles. Authentication and audit can never be switched off.
+ */
+export type PlaygroundLayerKey = 'policy' | 'dlp' | 'injection' | 'taint' | 'approvals' | 'breaker' | 'tool_pins';
+
+/**
+ * On/off per layer for one call. Omitted keys mean "on"; the dashboard only
+ * sends the layers that are off.
+ */
+export type PlaygroundLayerSwitches = Partial<Record<PlaygroundLayerKey, boolean>>;
+
+/** How the playground form renders one tool argument. */
+export type PlaygroundParamType = 'string' | 'text' | 'string_list' | 'number' | 'integer';
+
+export interface PlaygroundParameter {
+  name: string;
+  /** `text` is multi-line; `string_list` is a list of short strings (e.g. recipients). */
+  type: PlaygroundParamType;
+  required: boolean;
+  description: string;
+}
+
+/** An agent the playground can act as. */
+export interface PlaygroundAgent {
+  id: string;
+  name: string;
+  tier: Tier;
+  /** Frozen agents can still be picked: their calls stop at checkpoint 2. */
+  status: AgentStatus;
+  /** Tools the agent's rule book allows (any other tool is a valid "forbidden" experiment). */
+  allowed_tools: string[];
+}
+
+/** A tool the playground can call, with what the form needs to build its arguments. */
+export interface PlaygroundTool {
+  name: string;
+  description: string;
+  capabilities: Capability[];
+  parameters: PlaygroundParameter[];
+  /** A harmless, valid set of arguments for "Fill example". */
+  example_arguments: JsonObject;
+}
+
+/** One switchable layer, with the checkpoint it acts at. */
+export interface PlaygroundLayer {
+  key: PlaygroundLayerKey;
+  label: string;
+  step: number;
+  /** One plain-English sentence for a non-technical audience. */
+  plain: string;
+}
+
+/** One of the 8 fixed checkpoints (same numbers and names as `Step`). */
+export interface PlaygroundCheckpoint {
+  step: number;
+  name: string;
+  /** What this checkpoint asks, in one plain-English sentence. */
+  plain: string;
+}
+
+/** Response of GET /v1/playground/catalog: everything the playground form needs. */
+export interface PlaygroundCatalog {
+  agents: PlaygroundAgent[];
+  tools: PlaygroundTool[];
+  layers: PlaygroundLayer[];
+  checkpoints: PlaygroundCheckpoint[];
+}
+
+/** One call of a real-life case. */
+export interface PlaygroundPresetCall {
+  agent_id: string;
+  tool: string;
+  arguments: JsonObject;
+  /** What this call represents in the story, e.g. "The agent reads the supplier email". */
+  note: string;
+}
+
+/** A real-life case from GET /v1/playground/presets: a short ordered list of calls. */
+export interface PlaygroundPreset {
+  id: string;
+  title: string;
+  /** e.g. "Business email compromise". */
+  category: string;
+  owasp: Owasp | null;
+  /** Why this matters in the real world, one sentence. */
+  real_world: string;
+  /** The outcome with all layers on, as a sentence (not machine-readable). */
+  expected: string;
+  calls: PlaygroundPresetCall[];
+}
+
+export interface PlaygroundCallRequest {
+  agent_id: string;
+  tool: string;
+  arguments: JsonObject;
+  /** Reuse to chain calls (taint, breaker and approvals look at session history). */
+  session_id?: string;
+  /** Omit, or leave keys out, for "on". Any `false` runs the call in an isolated sandbox. */
+  layers?: PlaygroundLayerSwitches;
+}
+
+/** Plain-English explanation of one step of a playground call. */
+export interface PlaygroundExplanation {
+  step: number;
+  status: StepStatus;
+  plain: string;
+}
+
+/**
+ * Response of POST /v1/playground/call: the normal ToolCallResponse fields
+ * plus explanations for a non-technical audience.
+ */
+export interface PlaygroundCallResponse extends Omit<ToolCallResponse, 'call_id'> {
+  /** Audit entry id; null for isolated runs, which are never audited. */
+  call_id: number | null;
+  /** True when the call ran in a throw-away sandbox because some layers were off. */
+  isolated: boolean;
+  disabled_layers: PlaygroundLayerKey[];
+  /** One entry per step in `steps`. */
+  explanations: PlaygroundExplanation[];
+  /** One sentence. */
+  summary: string;
+  /**
+   * When layers were off and the call went through: the layer that would
+   * have stopped it with all layers on (dry evaluation), else null.
+   */
+  blocked_by_disabled_layer_would_be: Layer | null;
+}
+
+/** Response of POST /v1/playground/sessions/{session_id}/reset. */
+export interface PlaygroundSessionResetResponse {
+  ok: boolean;
+}

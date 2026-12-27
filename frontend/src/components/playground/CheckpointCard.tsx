@@ -37,7 +37,10 @@ const STATUS: Record<StepStatus, { icon: string; label: string; dot: string; car
   warn: {
     icon: '!',
     label: 'Warning',
-    dot: 'bg-amber-500 text-zinc-900',
+    // zinc-900 turns near-white in dark mode, which is unreadable on
+    // amber-500 (amber stays bright in both themes); `white` is the dark
+    // card surface there, so the "!" stays dark on amber in both themes.
+    dot: 'bg-amber-500 text-zinc-900 dark:text-white',
     card: 'border-2 border-amber-500',
     text: 'text-amber-800',
   },

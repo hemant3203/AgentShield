@@ -769,3 +769,40 @@ def test_playground_absent_in_prod(settings):
         reset = c.post("/v1/playground/sessions/pg-1/reset", json={}, headers=headers)
         assert reset.status_code == 404
     assert not hasattr(app.state, "playground")
+
+
+def test_would_be_outcome_names_the_verb(play):
+    """The layer alone does not say what would have happened; the outcome does."""
+    refund = {"customer_id": "C-1042", "order_id": "88231", "amount": 5000}
+    held = play("billing-agent", "issue_refund", refund, policy=False)
+    assert held.status == "ok"
+    assert (held.blocked_by_disabled_layer_would_be, held.would_be_outcome) == ("approval", "held")
+    assert held.would_be_step == 5
+
+    page = {"url": "https://docs.company.com/community/tips-1337"}
+    flagged = play("research-agent", "fetch_url", page, injection=False)
+    assert (flagged.blocked_by_disabled_layer_would_be, flagged.would_be_outcome) == (
+        "injection_rules",
+        "flagged",
+    )
+
+    email = {"to": [OUTSIDER], "subject": "x", "body": "y"}
+    blocked = play("support-bot", "send_email", email, policy=False)
+    assert blocked.would_be_outcome == "blocked"
+    clean = play("support-bot", "list_emails", {}, dlp=False)
+    assert clean.blocked_by_disabled_layer_would_be is None and clean.would_be_outcome is None
+
+
+def test_would_be_outcome_for_taint_follows_the_policy(client, play):
+    """Taint holds by default, and blocks when the rule book says deny."""
+    yaml_text = (
+        client.get("/v1/agents/support-bot/policy")
+        .json()["yaml"]
+        .replace("on_flagged_result: require_approval", "on_flagged_result: deny")
+    )
+    assert client.put("/v1/agents/support-bot/policy", json={"yaml": yaml_text}).status_code == 200
+    play("support-bot", "read_email", {"message_id": "msg-771"}, "pg-deny", dlp=False)
+    send = {"to": ["billing-help@company.com"], "subject": "s", "body": "b"}
+    out = play("support-bot", "send_email", send, "pg-deny", taint=False)
+    assert out.status == "ok"
+    assert (out.blocked_by_disabled_layer_would_be, out.would_be_outcome) == ("taint", "blocked")

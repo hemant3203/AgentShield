@@ -414,7 +414,7 @@ be switched off to see what each one contributes. Mounted only in `dev`/`test`
 - `sandbox: true` → the same isolated gateway **with every layer on** (or with
   the layers given), for repeatable rehearsals. Response `isolated: true`,
   `call_id: null`, `disabled_layers: []` (when no layer is off) and
-  `blocked_by_disabled_layer_would_be: null`. Same session chaining, cap and
+  `blocked_by_disabled_layer_would_be: null`, `would_be_outcome: null`. Same session chaining, cap and
   expiry as other sandbox sessions. Policies and tampered descriptions are
   copied as above, but the real agents' **frozen state is not**: a rehearsal
   must not inherit an earlier rehearsal's freeze, so in a fresh session it
@@ -500,13 +500,15 @@ Response `200`: the normal `ToolCallResponse` fields (`call_id` may be `null` fo
   ],
   "summary": "Blocked at checkpoint 3 (Policy engine): support-bot may only email company.com addresses, and evil.com is outside.",
   "blocked_by_disabled_layer_would_be": null,
-  "would_be_step": null
+  "would_be_step": null,
+  "would_be_outcome": null
 }
 ```
 - `explanations`: one entry per step in `steps`, plain English for a non-technical audience, built from the step's real detail (never generic filler when the step failed).
 - `summary`: one sentence.
 - `blocked_by_disabled_layer_would_be`: when layers were off and the call went through, the `Layer` that **would** have stopped it with all layers on (computed with a dry evaluation, nothing executes twice), else `null`. Lets the UI say "With DLP on, this would have been blocked at checkpoint 4." "Stopped" includes being held for a person (`approval`/`taint`, when the call was not held anyway) and a flagged result (`injection_rules`/`injection_classifier`, judged on the output this call already received). The dry evaluation sees the sandbox session's history as it happened with the layers off.
 - `would_be_step` (`int | null`): the checkpoint of that layer: `breaker` 2, `policy` 3, `dlp` 4, `taint`/`approval` 5, `tool_pin` 6, `injection_*` 7; `null` when `blocked_by_disabled_layer_would_be` is `null`.
+- `would_be_outcome` (`"blocked" | "held" | "flagged" | null`): what that layer would have done: `blocked`, `held` for a person (approval gate, or taint with `on_flagged_result: require_approval`) or `flagged` (result guard); `null` when `blocked_by_disabled_layer_would_be` is `null`. Use it for the verb instead of guessing from the layer (taint can hold *or* block).
 - Step 1 of every playground call reads `playground acts as <agent> (dev only) · tier <tier>`, in the response and in the real audit log; a held call's `agent_reason` is `Sent from the playground (dev/test only)`.
 - `404` unknown agent or tool; `422` invalid arguments (e.g. wrong type) with a readable `detail`; `409` if the agent is frozen is **not** an error: it is a normal `blocked` decision at checkpoint 2.
 

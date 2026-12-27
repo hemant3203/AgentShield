@@ -365,4 +365,5 @@ def _respond(
         summary=summarize(facts, response, explanations, would_be),
         blocked_by_disabled_layer_would_be=would_be.layer if would_be else None,  # type: ignore[arg-type]
         would_be_step=would_be.step if would_be else None,
+        would_be_outcome=would_be.outcome if would_be else None,
     )

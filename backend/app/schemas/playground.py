@@ -142,6 +142,10 @@ class PlaygroundCallResponse(ToolCallResponse):
     # The checkpoint (step number) of that layer: breaker 2, policy 3, dlp 4,
     # taint/approval 5, tool_pin 6, injection_* 7. None when the layer is None.
     would_be_step: int | None = None
+    # What that layer would have done: "blocked", "held" (for a person) or
+    # "flagged" (result guard). None when the layer is None. Said explicitly
+    # because the layer alone does not tell (taint can hold or deny).
+    would_be_outcome: Literal["blocked", "held", "flagged"] | None = None
 
 
 class PlaygroundResetResponse(BaseModel):

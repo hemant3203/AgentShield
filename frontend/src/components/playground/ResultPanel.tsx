@@ -19,9 +19,15 @@
  * rendered as React text only (JsonBlock), never as HTML.
  */
 import { Link } from 'react-router-dom';
-import type { PlaygroundCallResponse, PlaygroundLayer, PlaygroundLayerKey } from '../../api/types';
+import type {
+  PlaygroundCallResponse,
+  PlaygroundLayer,
+  PlaygroundLayerKey,
+  PlaygroundWouldBeOutcome,
+} from '../../api/types';
 import { formatScore } from '../../lib/format';
 import { layerLabel } from '../../lib/labels';
+import { PIPELINE_STEPS } from '../../lib/pipeline';
 import { describeBlockingLayer } from '../../lib/playgroundLayers';
 import Button from '../Button';
 import DecisionBadge from '../DecisionBadge';
@@ -62,6 +68,12 @@ export default function ResultPanel({ response, layers, onTurnLayerOn, compact =
     : null;
   // The backend's checkpoint wins; the local map is only for older backends.
   const wouldBeStep = response.would_be_step ?? wouldBe?.step ?? null;
+  // The stopping layer is not always one the user switched off: with the
+  // policy engine off, the approval gate (still on) may hold the call. Then
+  // "With Approval gate on" would be wrong, so the callout names the
+  // checkpoint and says "with all protections on" instead.
+  const wouldBeSwitchedOff = wouldBe?.switchKey ? response.disabled_layers.includes(wouldBe.switchKey) : false;
+  const wouldBeStepName = PIPELINE_STEPS.find((p) => p.step === wouldBeStep)?.name ?? null;
   const resultText = typeof response.result === 'string' ? response.result : null;
   const wrapped = resultText?.includes(UNTRUSTED_MARKER) ?? false;
   const disabledLabels = layers.filter((l) => response.disabled_layers.includes(l.key)).map((l) => l.label);
@@ -96,10 +108,12 @@ export default function ResultPanel({ response, layers, onTurnLayerOn, compact =
       {wouldBe && (
         <div role="note" className="flex flex-col gap-2 rounded-md border-2 border-amber-500 bg-amber-50 px-3 py-2.5 text-amber-950">
           <p className="text-[15px] font-semibold">
-            With {wouldBe.label} on, this would have been {wouldBeVerb(response.blocked_by_disabled_layer_would_be)}
-            {wouldBeStep !== null ? ` at checkpoint ${wouldBeStep}` : ''}.
+            {wouldBeSwitchedOff ? `With ${wouldBe.label} on` : 'With all protections on'}, this would have been{' '}
+            {wouldBeVerb(response)}
+            {wouldBeStep !== null ? ` at checkpoint ${wouldBeStep}` : ''}
+            {!wouldBeSwitchedOff && wouldBeStepName ? ` (${wouldBeStepName})` : ''}.
           </p>
-          {onTurnLayerOn && wouldBe.switchKey && response.disabled_layers.includes(wouldBe.switchKey) && (
+          {onTurnLayerOn && wouldBe.switchKey && wouldBeSwitchedOff && (
             <div>
               <Button size="sm" onClick={() => wouldBe.switchKey && onTurnLayerOn(wouldBe.switchKey)}>
                 Turn {wouldBe.label} back on
@@ -147,14 +161,24 @@ export default function ResultPanel({ response, layers, onTurnLayerOn, compact =
 }
 
 /**
- * "Stopped" in the contract includes being held for a person (approval,
- * taint) and a flagged result (injection), so the callout uses the verb
- * that matches the layer instead of always saying "blocked".
+ * "Stopped" in the contract includes being held for a person and a flagged
+ * result, so the callout uses the verb of the reported outcome
+ * (`would_be_outcome`) instead of always saying "blocked".
  */
-function wouldBeVerb(layer: PlaygroundCallResponse['blocked_by_disabled_layer_would_be']): string {
-  if (layer === 'approval' || layer === 'taint') return 'held for a person to approve';
-  if (layer === 'injection_rules' || layer === 'injection_classifier' || layer === 'llm_judge') return 'flagged';
-  return 'blocked';
+const OUTCOME_VERB: Record<PlaygroundWouldBeOutcome, string> = {
+  blocked: 'blocked',
+  held: 'held for a person to approve',
+  flagged: 'flagged',
+};
+
+function wouldBeVerb(response: PlaygroundCallResponse): string {
+  // The backend knows how the layer would have acted (taint, for example,
+  // can block or hold); guessing from the layer is only for older backends.
+  if (response.would_be_outcome) return OUTCOME_VERB[response.would_be_outcome];
+  const layer = response.blocked_by_disabled_layer_would_be;
+  if (layer === 'approval' || layer === 'taint') return OUTCOME_VERB.held;
+  if (layer === 'injection_rules' || layer === 'injection_classifier' || layer === 'llm_judge') return OUTCOME_VERB.flagged;
+  return OUTCOME_VERB.blocked;
 }
 
 function LinksRow({ response }: { response: PlaygroundCallResponse }) {

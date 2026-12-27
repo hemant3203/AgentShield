@@ -673,7 +673,16 @@ export interface PlaygroundCallResponse extends Omit<ToolCallResponse, 'call_id'
    * Absent from older backends.
    */
   would_be_step?: number | null;
+  /**
+   * How that layer would have stopped the call: blocked it, held it for a
+   * person, or flagged its result; null when the layer field is null.
+   * Being added to the backend: absent from older backends.
+   */
+  would_be_outcome?: PlaygroundWouldBeOutcome | null;
 }
+
+/** How the would-be layer would have stopped a call (see `would_be_outcome`). */
+export type PlaygroundWouldBeOutcome = 'blocked' | 'held' | 'flagged';
 
 /** Response of POST /v1/playground/sessions/{session_id}/reset. */
 export interface PlaygroundSessionResetResponse {

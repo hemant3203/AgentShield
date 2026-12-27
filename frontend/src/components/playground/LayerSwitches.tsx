@@ -88,7 +88,12 @@ export default function LayerSwitches({ layers, state, onChange, onAllOn, disabl
                 aria-describedby={locked ? noteId : undefined}
                 disabled={disabled || locked}
                 onClick={() => onChange(layer.key, !on)}
-                className="mt-0.5 flex min-h-touch shrink-0 items-center disabled:cursor-not-allowed disabled:opacity-50"
+                // A locked (server-off) switch is a status, not a temporarily
+                // unavailable control: keep it at full contrast so "off" is
+                // clearly visible; only the busy state is faded.
+                className={`mt-0.5 flex min-h-touch shrink-0 items-center ${
+                  locked ? 'cursor-not-allowed' : 'disabled:cursor-not-allowed disabled:opacity-50'
+                }`}
               >
                 {/*
                   The visual track; the button itself is the 44px touch target.

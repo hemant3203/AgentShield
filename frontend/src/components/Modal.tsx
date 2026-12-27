@@ -91,7 +91,10 @@ export default function Modal({ open, title, onClose, children, footer, dismissi
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-900/40 p-4"
+      // The backdrop must dim the page in both themes. zinc-900 turns
+      // near-white in dark mode (it is a text colour there), so dark mode
+      // uses a fixed black scrim instead.
+      className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-900/40 p-4 dark:bg-black/60"
       onMouseDown={(event) => {
         // Only a click on the backdrop itself closes, not one inside the panel.
         if (event.target === event.currentTarget && dismissible) {

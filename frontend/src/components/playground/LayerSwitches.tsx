@@ -1,0 +1,93 @@
+/**
+ * LayerSwitches: the Playground's "Protections" panel, one switch per
+ * layer from the catalog (policy, DLP, injection, taint, approvals,
+ * breaker, tool pins) with its plain-English sentence and checkpoint.
+ *
+ * Switching any layer off moves the next call into an isolated sandbox on
+ * the backend (contract section 9). That is the single most important fact
+ * for trust, so a banner says it in words whenever a switch is off, and
+ * "Turn all back on" restores the real gateway in one click.
+ *
+ * The switches are buttons with role="switch" / aria-checked so screen
+ * readers announce "on" / "off"; the state is also written as text, so
+ * colour is never the only signal.
+ */
+import type { PlaygroundLayer, PlaygroundLayerKey } from '../../api/types';
+import { type LayerState, offLayerKeys } from '../../lib/playgroundLayers';
+import Button from '../Button';
+
+interface LayerSwitchesProps {
+  layers: PlaygroundLayer[];
+  state: LayerState;
+  onChange: (key: PlaygroundLayerKey, on: boolean) => void;
+  onAllOn: () => void;
+  disabled?: boolean;
+}
+
+export default function LayerSwitches({ layers, state, onChange, onAllOn, disabled = false }: LayerSwitchesProps) {
+  const sorted = [...layers].sort((a, b) => a.step - b.step);
+  const offCount = offLayerKeys(layers, state).length;
+
+  return (
+    <div className="flex flex-col gap-3">
+      {offCount > 0 ? (
+        <div role="status" className="flex flex-col gap-2 rounded-md border-2 border-amber-500 bg-amber-50 px-3 py-2.5 text-[13px] text-amber-950">
+          <p>
+            <b>Some protections are off:</b> this call runs in a safe sandbox copy, the real system is not affected.
+          </p>
+          <div>
+            <Button size="sm" disabled={disabled} onClick={onAllOn}>
+              Turn all back on
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <p role="status" className="rounded-md border border-zinc-300 bg-zinc-50 px-3 py-2 text-[13px] text-zinc-700">
+          <b>All protections on.</b> Calls go to the real gateway and appear in the audit log, Session replay and
+          Approvals.
+        </p>
+      )}
+
+      <ul className="flex flex-col divide-y divide-zinc-200">
+        {sorted.map((layer) => {
+          const on = state[layer.key] !== false;
+          const labelId = `pg-layer-${layer.key}`;
+          return (
+            <li key={layer.key} className="flex items-start gap-3 py-2.5">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={on}
+                aria-labelledby={labelId}
+                disabled={disabled}
+                onClick={() => onChange(layer.key, !on)}
+                className="mt-0.5 flex min-h-touch shrink-0 items-center disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {/* The visual track; the button itself is the 44px touch target. */}
+                <span
+                  aria-hidden="true"
+                  className={`relative inline-block h-6 w-11 rounded-full transition-colors ${on ? 'bg-emerald-600' : 'bg-zinc-300'}`}
+                >
+                  <span
+                    className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-[left] ${on ? 'left-[22px]' : 'left-0.5'}`}
+                  />
+                </span>
+              </button>
+              <div className="min-w-0 flex-1">
+                <p id={labelId} className="text-[14px] font-semibold">
+                  {layer.label}{' '}
+                  <span className="text-[12px] font-normal text-zinc-500">checkpoint {layer.step}</span>
+                  <span className={`ml-2 text-[12px] font-bold uppercase ${on ? 'text-emerald-700' : 'text-zinc-600'}`}>
+                    {on ? 'on' : 'off'}
+                  </span>
+                </p>
+                <p className="text-[12px] text-zinc-600">{layer.plain}</p>
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+      <p className="text-[12px] text-zinc-500">Authentication (checkpoint 1) and the audit log (checkpoint 8) can never be switched off.</p>
+    </div>
+  );
+}

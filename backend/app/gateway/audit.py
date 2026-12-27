@@ -126,6 +126,17 @@ def truncate_result(result: str | None) -> str | None:
     return result[:RESULT_MAX_CHARS] + TRUNCATION_MARK
 
 
+def lock_chain(db: Session) -> None:
+    """On Postgres, take the chain's transaction-scoped advisory lock.
+
+    Covers other gateway processes and is released at commit/rollback. It is
+    re-entrant within one transaction, so a caller (the demo reset) may take
+    it before calling :func:`append_entry`. SQLite serialises writers itself.
+    """
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": _PG_ADVISORY_KEY})
+
+
 def append_entry(
     db: Session,
     *,
@@ -151,9 +162,7 @@ def append_entry(
     (it needs the entry id, which is only known here).
     """
     with _CHAIN_LOCK:
-        if db.get_bind().dialect.name == "postgresql":
-            # Covers other gateway processes; released at commit/rollback.
-            db.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": _PG_ADVISORY_KEY})
+        lock_chain(db)
         head = db.scalar(select(AuditEntry).order_by(AuditEntry.id.desc()).limit(1))
         entry_id = (head.id + 1) if head else 1
         all_steps = list(steps or [])

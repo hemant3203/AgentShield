@@ -237,3 +237,58 @@ def test_scan_request_is_capped_at_20000_chars():
     ScanRequest(text="x" * 20_000)
     with pytest.raises(ValidationError):
         ScanRequest(text="x" * 20_001)
+
+
+# ---------------------------------------------------------------------------
+# Reset
+# ---------------------------------------------------------------------------
+
+
+def _reset(app: FastAPI) -> int:
+    from app.demo.reset import reset_demo
+
+    with app.state.session_factory() as db:
+        return reset_demo(
+            db, gateway=app.state.gateway, policies_dir=app.state.settings.policies_dir
+        )
+
+
+def test_reset_wipes_everything_and_starts_a_new_chain(client, app, db, call_tool):
+    from app.gateway.audit import GENESIS_HASH, verify_chain
+
+    # Make a mess: events, a pending approval, a frozen agent, a policy
+    # change, a tampered tool, mock-world side effects and rate-limit hits.
+    _run(app, "refund-fraud", protected=True)
+    _run(app, "rogue-agent", protected=True)
+    call_tool("support-bot", "send_email", {"to": "a@company.com", "subject": "s", "body": "b"})
+    client.post("/v1/dev/tools/send_email/tamper")
+    policy = client.get("/v1/agents/support-bot/policy").json()
+    client.put("/v1/agents/support-bot/policy", json={"yaml": policy["yaml"], "updated_by": "x"})
+    world, registry = app.state.world, app.state.registry
+
+    assert _reset(app) == 4
+
+    db.expire_all()
+    entries = db.scalars(select(AuditEntry).order_by(AuditEntry.id)).all()
+    assert [e.tool for e in entries] == ["admin.demo_reset"]
+    assert entries[0].id == 1 and entries[0].prev_hash == GENESIS_HASH
+    assert '"actor":"demo"' in entries[0].arguments and "send_email" in entries[0].arguments
+    assert verify_chain(db).valid is True
+    assert db.scalar(select(func.count(Approval.id))) == 0
+    assert {a.status for a in db.scalars(select(Agent))} == {"active"}
+    assert client.get("/v1/agents/support-bot/policy").json()["version"] == 1
+    tools = client.get("/v1/tools").json()
+    assert {t["pin_status"] for t in tools} == {"pinned"}
+    # Same objects (the gateway keeps its references), fresh contents.
+    assert app.state.world is world and app.state.gateway.world is world
+    assert app.state.registry is registry and not registry.is_modified("send_email")
+    assert world.outbox == [] and world.deleted_customers == []
+    assert app.state.gateway.policy_engine.rate_limiter._hits == {}
+
+
+def test_demo_works_after_reset(client, app):
+    _run(app, "data-exfiltration", protected=True)
+    _reset(app)
+    out = _run(app, "data-exfiltration", protected=True)
+    assert out.attacker_succeeded is False
+    assert "Note:" not in out.verdict  # the taint from before the reset is gone

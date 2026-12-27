@@ -20,7 +20,7 @@ from __future__ import annotations
 import base64
 import copy
 import random
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from functools import lru_cache
 from typing import Any
 
@@ -358,3 +358,14 @@ def _template() -> MockWorld:
 def build_world() -> MockWorld:
     """Return a fresh, independent copy of the seeded mock world."""
     return copy.deepcopy(_template())
+
+
+def reset_world(world: MockWorld) -> None:
+    """Put ``world`` back to the seeded state *in place*.
+
+    In place, not replaced: the app state, the gateway and its approval
+    checks all hold a reference to the same object.
+    """
+    fresh = build_world()
+    for f in fields(MockWorld):
+        setattr(world, f.name, getattr(fresh, f.name))

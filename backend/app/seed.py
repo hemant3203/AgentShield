@@ -68,8 +68,12 @@ def _policy_yaml_for(agent: DemoAgent, policies_dir: Path) -> str:
     return default_policy_yaml(agent.id, agent.owner, agent.tier)
 
 
-def seed_demo_data(db: Session, policies_dir: Path) -> bool:
-    """Create the demo agents and their version-1 policies. Returns True if seeded."""
+def seed_demo_data(db: Session, policies_dir: Path, *, commit: bool = True) -> bool:
+    """Create the demo agents and their version-1 policies. Returns True if seeded.
+
+    ``commit=False`` only flushes, so the demo reset can wipe and re-seed in
+    one transaction.
+    """
     if db.scalar(select(func.count(Agent.id))):
         logger.debug("agents exist, skipping demo seed")
         return False
@@ -87,12 +91,17 @@ def seed_demo_data(db: Session, policies_dir: Path) -> bool:
         )
         db.flush()
         add_policy_version(db, demo.id, _policy_yaml_for(demo, policies_dir), "seed")
-    db.commit()
+    if commit:
+        db.commit()
+    else:
+        db.flush()
     logger.info("demo agents seeded", extra={"agents": len(DEMO_AGENTS)})
     return True
 
 
-def ensure_tool_pins(db: Session, registry: ToolRegistry, actor: str = "seed") -> int:
+def ensure_tool_pins(
+    db: Session, registry: ToolRegistry, actor: str = "seed", *, commit: bool = True
+) -> int:
     """Pin every tool that has no pin yet. Returns how many pins were created."""
     pinned = set(db.scalars(select(ToolPin.tool)))
     created = 0
@@ -107,7 +116,10 @@ def ensure_tool_pins(db: Session, registry: ToolRegistry, actor: str = "seed") -
                 )
             )
             created += 1
-    db.commit()
+    if commit:
+        db.commit()
+    else:
+        db.flush()
     if created:
         logger.info("tool descriptions pinned", extra={"count": created})
     return created

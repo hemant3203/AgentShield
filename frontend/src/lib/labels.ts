@@ -47,3 +47,22 @@ export const OWASP_ORDER: Owasp[] = ['LLM01', 'LLM02', 'LLM06', 'LLM10'];
 export function layerLabel(layer: Layer | null | undefined): string {
   return layer ? LAYER_LABELS[layer] : '–';
 }
+
+/**
+ * Data types the argument guard (DLP) detects, as the backend names them
+ * (backend/app/gateway/guards/dlp.py). Unknown types fall back to the raw
+ * name, so a new detector still shows up.
+ */
+const DLP_TYPE_LABELS: Record<string, string> = {
+  email: 'Email addresses',
+  indian_phone: 'Phone numbers',
+  aadhaar: 'Aadhaar numbers',
+  pan: 'PAN numbers',
+  credit_card: 'Card numbers',
+  api_key: 'API keys',
+  jwt: 'JWT tokens',
+};
+
+export function dlpTypeLabel(type: string): string {
+  return DLP_TYPE_LABELS[type] ?? type;
+}

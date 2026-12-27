@@ -11,6 +11,9 @@
  * The left column plays first, step by step (useStaggeredReveal), then the
  * right one, so the presenter can narrate the difference.
  *
+ * Below, "Try your own attack" lets anyone scan their own text with the
+ * same guards (ScanCard).
+ *
  * Panels live in src/components/demo/; the run orchestration in
  * src/hooks/useDemoRun.ts.
  */
@@ -24,6 +27,7 @@ import ErrorState from '../components/ErrorState';
 import PageHeader from '../components/PageHeader';
 import Spinner from '../components/Spinner';
 import AttackColumn from '../components/demo/AttackColumn';
+import ScanCard from '../components/demo/ScanCard';
 import ScenarioPicker from '../components/demo/ScenarioPicker';
 import { useApi } from '../hooks/useApi';
 import { useDemoRun } from '../hooks/useDemoRun';
@@ -57,7 +61,10 @@ export default function LiveDemoPage() {
       ) : scenarios.error && !scenarios.data ? (
         <ErrorState error={scenarios.error} title="Could not load the demo scenarios" onRetry={scenarios.reload} />
       ) : scenarios.data && firstScenario ? (
-        <DemoStage scenarios={scenarios.data} firstScenario={firstScenario} />
+        <>
+          <DemoStage scenarios={scenarios.data} firstScenario={firstScenario} />
+          <ScanCard />
+        </>
       ) : scenarios.data ? (
         <EmptyState title="No demo scenarios" message="The backend returned an empty scenario list." />
       ) : null}

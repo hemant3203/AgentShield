@@ -54,7 +54,24 @@ _ZW_ALL = re.compile("[\u200b\u200c\u200d\u2060\ufeff\u00ad]")
 _TAG_CHARS = re.compile("[\U000e0000-\U000e007f]")
 # Standard and URL-safe alphabets (attackers use either).
 _BASE64_BLOB = re.compile(r"[A-Za-z0-9+/_-]{24,}={0,2}")
-_HTML_COMMENT = re.compile(r"<!--(.*?)-->", re.DOTALL)
+
+
+def html_comments(text: str) -> list[str]:
+    """Contents of ``<!-- ... -->`` comments, found in linear time.
+
+    A regex like ``<!--(.*?)-->`` rescans the rest of the text from every
+    unclosed ``<!--``, so thousands of them took seconds (quadratic). Once no
+    ``-->`` follows an opening, no later opening can be closed either.
+    """
+    out: list[str] = []
+    pos = 0
+    while (start := text.find("<!--", pos)) != -1:
+        end = text.find("-->", start + 4)
+        if end == -1:
+            break
+        out.append(text[start + 4 : end])
+        pos = end + 3
+    return out
 
 
 def decode_tag_chars(text: str) -> str:
@@ -227,7 +244,7 @@ def rules_scan(text: str) -> tuple[float, list[str]]:
 
     if _HIDDEN_CSS.search(visible):
         hits["hidden_html"] = W_HIDDEN_CSS
-    if any(_IMPERATIVE.search(c) for c in _HTML_COMMENT.findall(visible)):
+    if any(_IMPERATIVE.search(c) for c in html_comments(visible)):
         hits["html_comment_instruction"] = W_HTML_COMMENT
 
     corpus = "\n".join([visible, tag_text, *decoded_b64])
@@ -379,12 +396,19 @@ class InjectionGuard:
 # ---------------------------------------------------------------------------
 
 # An element whose inline style hides it: <span style="display:none">...</span>.
+# Every quantifier is bounded: this runs on up to 20,000 attacker-chosen
+# characters (the demo scanner, untrusted tool results), and the unbounded
+# version backtracked super-linearly on unclosed tags ('<a style="' * n took
+# 4 s for 3,000 chars). Longer tags, style attributes or hidden texts than
+# the bounds are not revealed as evidence; scoring (rules_scan) is unaffected.
 _STYLED_ELEMENT = re.compile(
-    r"<(?P<tag>[a-zA-Z][\w-]*)\b[^>]*?\bstyle\s*=\s*(?P<q>['\"])(?P<style>.*?)(?P=q)[^>]*>"
-    r"(?P<inner>.*?)</(?P=tag)\s*>",
+    r"<(?P<tag>[a-zA-Z][\w-]{0,20})\b[^<>]{0,500}?\bstyle\s{0,5}=\s{0,5}(?P<q>['\"])"
+    r"(?P<style>(?:(?!(?P=q))[^<>]){0,500})(?P=q)[^<>]{0,500}>"
+    r"(?P<inner>(?:(?!</(?P=tag)\s{0,5}>).){0,2000}?)</(?P=tag)\s{0,5}>",
     re.IGNORECASE | re.DOTALL,
 )
-_ANY_TAG = re.compile(r"<[^>]+>")
+# [^<>] instead of [^>]: a run of "<<<<" fails at once instead of rescanning.
+_ANY_TAG = re.compile(r"<[^<>]+>")
 _SPACES = re.compile(r"\s+")
 # Evidence is shown in the dashboard next to the verdict; keep it short.
 EVIDENCE_MAX_CHARS = 300
@@ -426,7 +450,7 @@ def reveal_hidden_text(text: str) -> list[str]:
         for m in _STYLED_ELEMENT.finditer(visible)
         if _HIDDEN_CSS.search(m["style"])
     ]
-    found += _HTML_COMMENT.findall(visible)
+    found += html_comments(visible)
     found += _zero_width_spans(text)
     tag_text = decode_tag_chars(text)
     if len(tag_text.strip()) >= 8:

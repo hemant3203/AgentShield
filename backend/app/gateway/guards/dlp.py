@@ -96,7 +96,10 @@ DETECTORS: tuple[Detector, ...] = (
         verhoeff_valid,
     ),
     Detector("pan", re.compile(r"\b[A-Z]{3}[PCHFATBLJG][A-Z]\d{4}[A-Z]\b")),
-    Detector("email", re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")),
+    # Bounded like real addresses (local part <= 64, domain <= 253): the
+    # unbounded form rescanned every long run of letters without an "@",
+    # so 20,000 characters took ~0.5 s (quadratic).
+    Detector("email", re.compile(r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,63}")),
     Detector(
         "indian_phone",
         re.compile(r"(?<![\d+])(?:\+91[ -]?|0)?[6-9]\d{4}[ -]?\d{5}(?!\d)"),

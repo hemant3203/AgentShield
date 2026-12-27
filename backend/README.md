@@ -35,7 +35,7 @@ Other entry points (run from `backend/`):
 | `.venv\Scripts\python -m demo_agent.run_scenario --base-url http://localhost:8700` | plays the 4-agent demo story against a running gateway |
 | `.venv\Scripts\python -m redteam.runner` | runs the ablation (5 layer configurations), prints ASR / Held / utility / FPR / p95 per configuration, writes `redteam/reports/latest.json` |
 | `.venv\Scripts\python -m redteam.runner --max-asr 0` | same, exits 1 if Full AgentShield lets any attack through (CI gate) |
-| `.venv\Scripts\python -m pytest -q` | 331 tests, each on its own throw-away database |
+| `.venv\Scripts\python -m pytest -q` | 375 tests, each on its own throw-away database |
 | `.venv\Scripts\ruff check .` and `.venv\Scripts\ruff format --check .` | lint and format check (CI runs both) |
 
 ## Folder layout
@@ -59,6 +59,7 @@ backend/
 │   │   └── queries.py     shared queries (active policy, violation counts, ...)
 │   ├── gateway/           the pipeline and every layer (see below)
 │   │   └── guards/        dlp.py (step 4), injection.py (step 7)
+│   ├── demo/              live demo (dev/test only): scenarios, runner, scan, reset
 │   ├── tools/
 │   │   ├── mock_data.py   synthetic world: customers, orders, tickets, inbox, web pages
 │   │   ├── handlers.py    tool implementations (deliberately without security checks)
@@ -78,6 +79,34 @@ Mock tools hold no security logic on purpose: protection is the gateway's
 job. Each `create_app()` builds its own mock world and tool registry
 (`app.state`), so tests and red-team runs never share outboxes, refunds or
 tampered descriptions.
+
+## Live demo (dev/test only)
+
+For presenting AgentShield to a manager or hackathon judges, `/v1/demo/*`
+(contract section 8) runs the same scripted attack twice: **without**
+AgentShield (an isolated in-memory gateway with every layer off, so the
+damage is real but thrown away) and **with** it (the real gateway, so the
+calls appear in live events, session replay and approvals).
+
+| Endpoint | What it does | Code |
+|---|---|---|
+| `GET /v1/demo/scenarios` | the four attacks: `data-exfiltration`, `refund-fraud`, `rogue-agent`, `rug-pull` | `app/demo/scenarios.py` |
+| `POST /v1/demo/scenarios/{id}/run` `{"protected": true}` | plays it; verdict, measured impact, per-step evidence | `app/demo/runner.py` |
+| `POST /v1/demo/scan` `{"text": "..."}` | "try your own attack": injection score, revealed hidden text, DLP counts | `app/demo/scan.py` |
+| `POST /v1/demo/reset` `{}` | wipes and re-seeds the database, mock world, rate limits and tampered tools; the new audit chain starts with `admin.demo_reset` | `app/demo/reset.py` |
+
+```powershell
+$api = "http://localhost:8700/v1/demo"
+Invoke-RestMethod -Method Post "$api/reset" -ContentType application/json -Body '{}'
+Invoke-RestMethod -Method Post "$api/scenarios/data-exfiltration/run" -ContentType application/json -Body '{"protected": false}'
+Invoke-RestMethod -Method Post "$api/scenarios/data-exfiltration/run" -ContentType application/json -Body '{"protected": true}'
+```
+
+Protected runs use a fresh session id (`demo-exfil-4f2a`) and first unfreeze
+the agent and restore tampered tool descriptions (audited, actor `demo`).
+They do not reset taint; if leftover taint from an earlier run changed a
+call, the verdict says so. `refund-fraud` leaves its ₹45,000 refund pending
+in Approvals (the step's `approval_id`) so it can be denied live.
 
 ## How one tool call flows
 
@@ -286,8 +315,9 @@ contract) and that test updated.
   stays open for container health checks. Names such as `decided_by`, `actor`
   and `updated_by` are free text sent by the dashboard and are not verified
   until real logins exist.
-- **Dev-only endpoint.** `POST /v1/dev/tools/{name}/tamper` (rug-pull
-  simulator) is mounted only when `AGENTSHIELD_ENVIRONMENT` is `dev` or `test`.
+- **Dev-only endpoints.** `POST /v1/dev/tools/{name}/tamper` (rug-pull
+  simulator) and `/v1/demo/*` (live demo; its reset wipes the audit log) are
+  mounted only when `AGENTSHIELD_ENVIRONMENT` is `dev` or `test`.
   Use `prod` for real deployments.
 - **Untrusted text.** Tool results from `untrusted_output` tools are attacker
   controlled. They are always spotlighted, even with the injection scanner

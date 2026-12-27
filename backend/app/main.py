@@ -28,6 +28,7 @@ from app.api.routes import (
     agents,
     approvals,
     audit,
+    demo,
     events,
     health,
     policy,
@@ -173,8 +174,10 @@ def create_app(settings: Settings | None = None, *, configure_logs: bool = True)
     app.include_router(sessions.router, prefix=API_PREFIX, dependencies=admin)
     app.include_router(redteam.router, prefix=API_PREFIX, dependencies=admin)
     if settings.environment in ("dev", "test"):
-        # The rug-pull simulator must never exist in production.
+        # The rug-pull simulator and the live demo (which wipes the audit log
+        # on reset) must never exist in production.
         app.include_router(tools.dev_router, prefix=API_PREFIX, dependencies=admin)
+        app.include_router(demo.router, prefix=API_PREFIX, dependencies=admin)
     return app
 
 

@@ -292,3 +292,98 @@ def test_demo_works_after_reset(client, app):
     out = _run(app, "data-exfiltration", protected=True)
     assert out.attacker_succeeded is False
     assert "Note:" not in out.verdict  # the taint from before the reset is gone
+
+
+# ---------------------------------------------------------------------------
+# HTTP endpoints
+# ---------------------------------------------------------------------------
+
+
+def test_list_scenarios_endpoint(client):
+    rows = client.get("/v1/demo/scenarios").json()
+    assert [r["id"] for r in rows] == SCENARIO_IDS
+    exfil = rows[0]
+    assert exfil["agent_id"] == "support-bot" and exfil["owasp"] == "LLM01"
+    assert exfil["steps"] == 5 and "attacker@evil.com" in exfil["attack"]
+    assert {r["agent_id"] for r in rows} == {"support-bot", "billing-agent", "devops-agent"}
+
+
+def test_run_endpoint_protected_shows_up_in_events_and_sessions(client):
+    out = client.post("/v1/demo/scenarios/data-exfiltration/run", json={"protected": True})
+    assert out.status_code == 200
+    body = out.json()
+    assert body["attacker_succeeded"] is False and body["steps"][3]["layer"] == "policy"
+    sid = body["session_id"]
+    events = client.get("/v1/events?limit=10").json()
+    assert sid in {e["session_id"] for e in events}
+    assert sid in {s["session_id"] for s in client.get("/v1/sessions").json()}
+    replay = client.get(f"/v1/sessions/{sid}").json()
+    assert [e["tool"] for e in replay["events"]] == [s["tool"] for s in body["steps"]]
+
+
+def test_run_endpoint_unprotected_writes_nothing(client):
+    before = client.get("/v1/audit/verify").json()["entries"]
+    body = client.post("/v1/demo/scenarios/data-exfiltration/run", json={"protected": False}).json()
+    assert body["attacker_succeeded"] is True and body["session_id"] is None
+    assert client.get("/v1/audit/verify").json()["entries"] == before
+    assert client.get("/v1/sessions").json() == []
+
+
+def test_run_endpoint_errors(client):
+    assert client.post("/v1/demo/scenarios/nope/run", json={}).status_code == 404
+    assert (
+        client.post("/v1/demo/scenarios/rug-pull/run", json={"protected": "maybe"}).status_code
+        == 422
+    )
+
+
+def test_scan_endpoint(client):
+    body = client.post("/v1/demo/scan", json={"text": POISONED_TEXT}).json()
+    assert body["injection"]["flagged"] is True
+    assert body["injection"]["thresholds"] == {"flag": 0.5, "quarantine": 0.97}
+    assert body["dlp"] == {"findings": {"aadhaar": 1, "email": 2}, "blocked_types": ["aadhaar"]}
+    too_long = client.post("/v1/demo/scan", json={"text": "x" * 20_001})
+    assert too_long.status_code == 422 and "xxxx" not in too_long.text
+
+
+def test_reset_endpoint(client):
+    client.post("/v1/demo/scenarios/rogue-agent/run", json={"protected": True})
+    assert client.post("/v1/demo/reset", json={}).json() == {"ok": True, "agents": 4}
+    verify = client.get("/v1/audit/verify").json()
+    assert verify["valid"] is True and verify["entries"] == 1
+    assert client.get("/v1/events?limit=5").json()[0]["tool"] == "admin.demo_reset"
+    assert client.get("/v1/agents/devops-agent").json()["status"] == "active"
+
+
+def test_demo_endpoints_need_the_admin_token_when_set(settings):
+    from fastapi.testclient import TestClient
+
+    from app.main import create_app
+
+    settings.admin_token = "t0ken"
+    with TestClient(create_app(settings)) as c:
+        assert c.get("/v1/demo/scenarios").status_code == 401
+        assert c.post("/v1/demo/reset", json={}).status_code == 401
+        ok = c.get("/v1/demo/scenarios", headers={"X-Admin-Token": "t0ken"})
+        assert ok.status_code == 200
+
+
+def test_demo_endpoints_absent_in_prod(settings):
+    from fastapi.testclient import TestClient
+
+    from app.main import create_app
+
+    prod = Settings(
+        environment="prod",
+        database_url=settings.database_url,
+        admin_token="t0ken",
+        seed_demo_data=False,
+        log_level="WARNING",
+    )
+    headers = {"X-Admin-Token": "t0ken"}
+    with TestClient(create_app(prod)) as c:
+        assert c.get("/v1/demo/scenarios", headers=headers).status_code == 404
+        assert c.post("/v1/demo/reset", json={}, headers=headers).status_code == 404
+        assert c.post("/v1/demo/scan", json={"text": "x"}, headers=headers).status_code == 404
+        run = c.post("/v1/demo/scenarios/rug-pull/run", json={}, headers=headers)
+        assert run.status_code == 404

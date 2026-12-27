@@ -187,6 +187,7 @@ function Workspace({ catalog, onCatalogStale }: WorkspaceProps) {
                     catalog={catalog}
                     draft={draft}
                     sending={session.sending}
+                    resetting={session.resetting}
                     sandbox={sandbox}
                     serverOff={serverOffLabels(catalog.layers)}
                     onSend={() => void onSend()}

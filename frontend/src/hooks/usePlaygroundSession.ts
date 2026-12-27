@@ -19,6 +19,9 @@
  *   when any call ran there (real-gateway sessions are part of the audit log
  *   and are never erased). If that request fails the new session still
  *   starts: the sandbox expires after 30 minutes idle anyway.
+ * - While "New session" is resetting the sandbox, send() refuses (the page
+ *   also disables Send), and replies from before the reset are dropped by
+ *   a generation counter, so a late reply cannot revive the old session.
  * - Calls held for approval on the real gateway refresh the sidebar badge.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -69,10 +72,23 @@ export function usePlaygroundSession(): UsePlaygroundSessionResult {
 
   const nextIdRef = useRef(1);
   const controllerRef = useRef<AbortController | null>(null);
+  // Session generation: bumped by "New session". A reply that belongs to an
+  // older generation is dropped even if it slipped past the abort (e.g. it
+  // had already arrived and was being parsed), so it can never bring the
+  // old session id back into the new session.
+  const generationRef = useRef(0);
+  // Mirrors `resetting` for send(), which must not read stale state.
+  const resettingRef = useRef(false);
   useEffect(() => () => controllerRef.current?.abort(), []);
 
   const send = useCallback(
     async (call: DraftCall, layers: LayerState): Promise<boolean> => {
+      if (resettingRef.current) {
+        // The page disables Send while resetting; this guards other callers.
+        logger.debug('Playground: send ignored while the session is being reset');
+        return false;
+      }
+      const generation = generationRef.current;
       controllerRef.current?.abort();
       const controller = new AbortController();
       controllerRef.current = controller;
@@ -83,7 +99,7 @@ export function usePlaygroundSession(): UsePlaygroundSessionResult {
           { ...call, session_id: sessionId ?? undefined, layers },
           controller.signal,
         );
-        if (controller.signal.aborted) {
+        if (controller.signal.aborted || generation !== generationRef.current) {
           return false;
         }
         const entry: HistoryEntry = { id: nextIdRef.current++, at: new Date().toISOString(), call, response };
@@ -99,7 +115,7 @@ export function usePlaygroundSession(): UsePlaygroundSessionResult {
         }
         return true;
       } catch (err) {
-        if (controller.signal.aborted || isAbortError(err)) {
+        if (controller.signal.aborted || isAbortError(err) || generation !== generationRef.current) {
           return false;
         }
         // request() already logged ApiErrors; toApiError logs anything else.
@@ -115,11 +131,13 @@ export function usePlaygroundSession(): UsePlaygroundSessionResult {
   );
 
   const newSession = useCallback(async () => {
+    generationRef.current += 1;
     controllerRef.current?.abort();
     setSending(false);
     setResetError(null);
     const usedSandbox = history.some((entry) => entry.response.isolated);
     if (sessionId && usedSandbox) {
+      resettingRef.current = true;
       setResetting(true);
       try {
         await resetPlaygroundSession(sessionId);
@@ -127,6 +145,7 @@ export function usePlaygroundSession(): UsePlaygroundSessionResult {
       } catch (err) {
         setResetError(toApiError(err));
       } finally {
+        resettingRef.current = false;
         setResetting(false);
       }
     }

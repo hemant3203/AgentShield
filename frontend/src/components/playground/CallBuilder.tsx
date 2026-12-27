@@ -62,6 +62,8 @@ interface CallBuilderProps {
   draft: UseCallDraftResult;
   /** A call is in flight. */
   sending: boolean;
+  /** The session is being reset: sending now would use the old session id. */
+  resetting?: boolean;
   /** Some layers are off: the call will run in the sandbox. */
   sandbox: boolean;
   /** Labels of layers switched off on the server (even the real gateway runs without them). */
@@ -71,7 +73,16 @@ interface CallBuilderProps {
   error: ApiError | null;
 }
 
-export default function CallBuilder({ catalog, draft, sending, sandbox, serverOff = [], onSend, error }: CallBuilderProps) {
+export default function CallBuilder({
+  catalog,
+  draft,
+  sending,
+  resetting = false,
+  sandbox,
+  serverOff = [],
+  onSend,
+  error,
+}: CallBuilderProps) {
   const { state, tool } = draft;
   const agent = catalog.agents.find((a) => a.id === state.agentId);
   const { allowed, notAllowed } = groupToolsForAgent(catalog.tools, agent);
@@ -79,7 +90,10 @@ export default function CallBuilder({ catalog, draft, sending, sandbox, serverOf
 
   const onSubmit = (event: FormEvent) => {
     event.preventDefault();
-    onSend();
+    // Enter in a field submits the form even when the button is disabled.
+    if (!resetting) {
+      onSend();
+    }
   };
 
   return (
@@ -226,8 +240,14 @@ export default function CallBuilder({ catalog, draft, sending, sandbox, serverOf
       {error && <ErrorState error={error} title={sendErrorTitle(error)} compact />}
 
       <div className="flex flex-wrap items-center gap-3">
-        <Button type="submit" variant="primary" loading={sending} disabled={!tool} className="min-h-[52px] px-6 text-[16px]">
-          {sending ? 'Sending…' : sandbox ? 'Send to the sandbox' : 'Send to the real gateway'}
+        <Button type="submit" variant="primary" loading={sending} disabled={!tool || resetting} className="min-h-[52px] px-6 text-[16px]">
+          {sending
+            ? 'Sending…'
+            : resetting
+              ? 'Starting a new session…'
+              : sandbox
+                ? 'Send to the sandbox'
+                : 'Send to the real gateway'}
         </Button>
         <span className="text-[12px] text-zinc-600">
           {sandbox

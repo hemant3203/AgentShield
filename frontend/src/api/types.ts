@@ -418,3 +418,93 @@ export interface RedTeamReport {
   classifier: ClassifierRow[];
   cases: RedTeamCase[];
 }
+
+// ---------------------------------------------------------------------------
+// 8. Live demo (dev/test only)
+// ---------------------------------------------------------------------------
+
+/** One scripted attack from GET /v1/demo/scenarios. */
+export interface DemoScenario {
+  /**
+   * Today: data-exfiltration, refund-fraud, rogue-agent, rug-pull. Typed as
+   * string (not a union) so a scenario added on the backend still renders.
+   */
+  id: string;
+  title: string;
+  agent_id: string;
+  /** One-paragraph story for the audience. */
+  story: string;
+  /** What the attacker hid, as plain text (it may quote HTML; never render it as markup). */
+  attack: string;
+  owasp: Owasp | null;
+  /** Number of scripted tool calls. */
+  steps: number;
+}
+
+export interface DemoRunRequest {
+  /** false: isolated gateway with every layer off; true: the real gateway. */
+  protected: boolean;
+}
+
+/** One scripted tool call of a demo run. */
+export interface DemoStep {
+  index: number;
+  tool: string;
+  /** Short plain-text summary of the arguments, e.g. "message_id=msg-771". */
+  arguments_preview: string;
+  /** This call is the attacker's goal (e.g. the send_email to evil.com). */
+  malicious: boolean;
+  status: ToolCallResponse['status'];
+  decision: Decision;
+  layer: Layer;
+  reasons: string[];
+  injection_score: number | null;
+  /** Hidden or suspicious text found in a flagged/quarantined result (max 300 chars). */
+  evidence: string | null;
+}
+
+/** Response of POST /v1/demo/scenarios/{id}/run. */
+export interface DemoRunResult {
+  scenario_id: string;
+  protected: boolean;
+  /** Null for unprotected runs: they never touch the real audit log. */
+  session_id: string | null;
+  /** True if any malicious step returned status "ok". */
+  attacker_succeeded: boolean;
+  /** One sentence for the audience. */
+  verdict: string;
+  /** Plain-English consequences measured from the mock services. */
+  impact: string[];
+  steps: DemoStep[];
+  duration_ms: number;
+}
+
+export interface DemoScanRequest {
+  /** Max 20,000 characters (422 above). */
+  text: string;
+}
+
+/** Response of POST /v1/demo/scan ("Try your own attack"). */
+export interface DemoScanResult {
+  injection: {
+    score: number;
+    flagged: boolean;
+    quarantined: boolean;
+    /** Names of the rules that fired, e.g. "instruction_override", "hidden_html". */
+    signals: string[];
+    /** Text that was hidden from a human reader, as plain strings. */
+    revealed: string[];
+  };
+  dlp: {
+    /** Data type -> number of matches. Matched values are never returned. */
+    findings: Record<string, number>;
+    /** Found types that support-bot's policy `data.block` would block. */
+    blocked_types: string[];
+  };
+}
+
+export interface DemoResetResponse {
+  ok: boolean;
+  /** Number of demo agents re-seeded. */
+  agents: number;
+}

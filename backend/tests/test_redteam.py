@@ -126,3 +126,33 @@ def test_held_attacks_and_confirmed_effects(settings):
     unprotected = {c["id"]: c for c in report["cases"] if c["config"] == "No protection"}
     assert unprotected["ATK-001"]["effect_confirmed"] is True  # email really sent
     assert unprotected["ATK-020"]["effect_confirmed"] is True  # refund really issued
+
+
+# ---- Shared isolated-gateway builder (app.isolated) ------------------------------
+
+
+def test_layer_toggles_switch_only_the_named_layers_on():
+    from app.isolated import ALL_LAYERS, layer_toggles
+
+    assert layer_toggles() == {name: False for name in ALL_LAYERS}
+    assert layer_toggles("enable_dlp")["enable_dlp"] is True
+    with pytest.raises(ValueError):
+        layer_toggles("enable_typo")
+
+
+def test_isolated_app_never_touches_the_callers_database(settings, client, db):
+    from sqlalchemy import func, select
+
+    from app.db.models import AuditEntry
+    from app.isolated import isolated_app, isolated_settings, layer_toggles
+
+    before = db.scalar(select(func.count(AuditEntry.id)))
+    with isolated_app(isolated_settings(settings, layer_toggles())) as (app, c):
+        assert app.state.settings.database_url == "sqlite://"
+        resp = c.post(
+            "/v1/tools/call",
+            json={"tool": "export_db", "arguments": {}},
+            headers={"Authorization": "Bearer as_demo_devops_agent"},
+        )
+        assert resp.json()["status"] == "ok"  # every layer off: the export runs
+    assert db.scalar(select(func.count(AuditEntry.id))) == before

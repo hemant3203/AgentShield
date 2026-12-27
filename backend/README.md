@@ -45,6 +45,7 @@ backend/
 ├── app/
 │   ├── main.py            create_app(settings): wires state, middleware, routers
 │   ├── seed.py            demo agents + policies (empty DB only), tool pins (every start)
+│   ├── isolated.py        throw-away in-memory gateways (red-team runner, live demo)
 │   ├── core/
 │   │   ├── config.py      Settings (AGENTSHIELD_* env vars)
 │   │   ├── logging.py     get_logger, request-ID filter, text/JSON formatters

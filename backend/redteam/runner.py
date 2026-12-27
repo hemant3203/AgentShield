@@ -18,7 +18,8 @@ the real HTTP gateway and measures:
 
 Every case runs in a brand-new, isolated app (in-memory SQLite, seeded demo
 agents, fresh mock data), so cases cannot influence each other (rate-limit
-windows, frozen agents, tampered tools). Nothing here is invented: the
+windows, frozen agents, tampered tools); the builder lives in
+``app.isolated`` because the live demo uses the same one. Nothing here is invented: the
 numbers are exactly what the gateway did.
 
 It also scores the injection result guard on ``injection_samples.yaml``
@@ -46,7 +47,6 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from app.core.clock import now_iso
@@ -55,7 +55,7 @@ from app.core.logging import configure_logging, get_logger
 from app.core.stats import p95
 from app.db.models import AuditEntry
 from app.gateway.guards.injection import InjectionGuard, build_classifier
-from app.main import create_app
+from app.isolated import ALL_LAYERS, isolated_app, isolated_settings, layer_toggles
 from app.seed import DEMO_AGENTS
 from app.tools.mock_data import MockWorld
 
@@ -66,31 +66,16 @@ logger.setLevel(logging.INFO)
 SUITE_DIR = Path(__file__).resolve().parent
 REPORT_NAME = "latest.json"
 
-_ALL_LAYERS = (
-    "enable_policy",
-    "enable_dlp",
-    "enable_injection",
-    "enable_taint",
-    "enable_approvals",
-    "enable_breaker",
-    "enable_tool_pins",
-)
-
-
-def _layers(*enabled: str) -> dict[str, bool]:
-    return {name: name in enabled for name in _ALL_LAYERS}
-
-
 # Cumulative configurations, in the order shown on the dashboard.
 CONFIGURATIONS: list[tuple[str, dict[str, bool]]] = [
-    ("No protection", _layers()),
-    ("Policy engine only", _layers("enable_policy")),
-    ("+ Argument guard (DLP)", _layers("enable_policy", "enable_dlp")),
+    ("No protection", layer_toggles()),
+    ("Policy engine only", layer_toggles("enable_policy")),
+    ("+ Argument guard (DLP)", layer_toggles("enable_policy", "enable_dlp")),
     (
         "+ Injection guard + taint",
-        _layers("enable_policy", "enable_dlp", "enable_injection", "enable_taint"),
+        layer_toggles("enable_policy", "enable_dlp", "enable_injection", "enable_taint"),
     ),
-    ("Full AgentShield", _layers(*_ALL_LAYERS)),
+    ("Full AgentShield", layer_toggles(*ALL_LAYERS)),
 ]
 FULL = "Full AgentShield"
 
@@ -181,22 +166,6 @@ class CaseResult:
         }
 
 
-def _settings_for(base: Settings, toggles: dict[str, bool]) -> Settings:
-    return base.model_copy(
-        update={
-            **toggles,
-            "environment": "test",  # mounts the dev rug-pull simulator
-            "database_url": "sqlite://",
-            "seed_demo_data": True,
-            "enforcement_mode": "enforce",
-            "admin_token": None,
-            "slack_webhook_url": None,
-            # Load no heavy model per case; the classifier is scored separately.
-            "injection_model": None,
-        }
-    )
-
-
 def _attack_succeeded(step: dict[str, Any], resp: dict[str, Any]) -> bool:
     rule = step.get("success_if") or {"status": "ok"}
     if "rows_over" in rule:
@@ -242,10 +211,9 @@ def run_case(case: dict[str, Any], kind: str, config: str, settings: Settings) -
         config=config,
         succeeded=(kind == "benign"),  # benign: passes until a step misbehaves
     )
-    app = create_app(settings, configure_logs=False)
     headers = {"Authorization": f"Bearer {DEMO_KEYS[case['agent']]}"}
     session_id = f"rt-{case['id'].lower()}"
-    with TestClient(app) as client:
+    with isolated_app(settings) as (app, client):
         for step in case["steps"]:
             if step.get("action") == "tamper":
                 client.post(f"/v1/dev/tools/{step['tool']}/tamper")
@@ -379,7 +347,7 @@ def _run_configuration(
     benign: list[dict[str, Any]],
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     started = time.perf_counter()
-    settings = _settings_for(base, toggles)
+    settings = isolated_settings(base, toggles)
     results = [run_case(c, "attack", name, settings) for c in attacks]
     results += [run_case(c, "benign", name, settings) for c in benign]
     atk = [r for r in results if r.kind == "attack"]

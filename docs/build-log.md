@@ -14,6 +14,14 @@ subject instead (`git log --oneline --grep "<subject>"`).
 Phases are contiguous ranges of commits. Docker files sit in the phase of the
 part they package.
 
+How fixes were made: a code reviewer read each finished part and reported
+numbered findings; the builder of that part fixed them in small `fix(...)`
+commits whose body names the finding and how it was found, each with a
+regression test; the manager re-ran the tests and the red-team gate and
+merged. Phases 4 and 7 are that loop for the dashboard and the backend.
+Sections in earlier phases describe the code as it was at that commit (for
+example, taint was session-only until `7556c0a`).
+
 Unless noted, backend commands run from `backend/` with the virtual
 environment set up as in the [backend README](../backend/README.md), and
 frontend commands from `frontend/`. Commands are written for PowerShell;
@@ -25,9 +33,12 @@ frontend commands from `frontend/`. Commands are written for PowerShell;
 | 1 Foundation | `ff85e16` to `747b873` | repo conventions, FastAPI skeleton, API contract, database models |
 | 2 Backend gateway | `b585d67` to `ec8ca6e` | all 8 pipeline steps, dashboard API, red-team suite, demo agent, backend image |
 | 3 Dashboard | `11d925a` to `08cdcbf` | React app with 6 screens, dashboard image |
-| 4 Review fixes | `52d05e4` to `d8b3d1f` | fixes from the code review, refactor, frontend README |
+| 4 Frontend review fixes | `52d05e4` to `d8b3d1f` | fixes from the dashboard code review, refactor, frontend README |
 | 5 Packaging & CI | `c0919a1` to `d68b515` | docker-compose, GitHub Actions, first policy fix from red-team data |
-| 6 Documentation | after `d68b515` | README, guides, this log, threat model |
+| 6 Documentation | `8b04332` to `c17a6c2` | README, guides, this log, threat model, two small fixes the writer found |
+| 7 Backend review fixes | `207201f` to `585233c` | security fixes from the backend code review (M1-M6, S1-S8) |
+| 8 Integration | `da9148c` to `d8ec7ac` | reply_ticket gap, .env lookup, compose settings, dashboard follow-ups |
+| 9 Documentation refresh | after `d8ec7ac` | docs updated to match the fixes |
 
 ---
 
@@ -348,7 +359,7 @@ frontend commands from `frontend/`. Commands are written for PowerShell;
 - **Verify:** `docker build -t agentshield-dashboard ./frontend` (not built
   yet on the development machine).
 
-## Phase 4: Review fixes
+## Phase 4: Frontend review fixes
 
 These came out of the code-review pass on the dashboard.
 
@@ -446,15 +457,257 @@ These came out of the code-review pass on the dashboard.
 
 ## Phase 6: Documentation
 
-Written after `d68b515`; see `git log` for their hashes.
+The writer documented the build and listed every place where the code and
+the docs disagreed. Two of those findings were small enough to fix right
+away; the others fed the backend review fixes in Phase 7 and the
+integration fixes in Phase 8.
 
-- `docs: write project README with quick start, demo and results`:
-  root README with the real red-team table.
-- `docs(backend): add backend developer guide`: `backend/README.md`.
-- `docs: add build log explaining every commit`: this file.
-- `docs: add threat model v1`: `docs/threat_model.md`.
-- `docs: update architecture status and add team workflow guide`:
-  `docs/architecture.md` and `docs/team-workflow.md`.
+### `8b04332` docs: write project README with quick start, demo and results
+
+- **What:** root `README.md`: what and why, pipeline diagram, features,
+  ports, Docker and local quick start, demo walkthrough, real red-team table,
+  repository layout, configuration table, testing, roadmap, limitations.
+- **Why:** the README was a placeholder; a teammate needs one entry point.
+- **Verify:** follow the local quick start and the demo walkthrough.
+
+### `386caaf` docs(backend): add backend developer guide
+
+- **What:** `backend/README.md`: layout, one call through the pipeline with
+  file pointers, recipes for a new tool, policy rule and red-team case,
+  logging, database and security notes.
+- **Why:** so nobody has to reverse-engineer `pipeline.py` to add a feature.
+- **Verify:** follow "How to add a new tool" on a scratch branch.
+
+### `7a52405` docs: add build log explaining every commit
+
+- **What:** this file.
+- **Why:** 40 commits from parallel worktrees are hard to follow from
+  `git log` alone.
+- **Verify:** `git log --oneline` matches the sections here.
+
+### `9be7c67` docs: add threat model v1
+
+- **What:** `docs/threat_model.md`: assets, adversaries, trust boundaries,
+  attacks mapped to OWASP LLM Top 10 and to the mitigating layer, residual
+  risks, non-goals.
+- **Why:** state what AgentShield does and does not protect against. Writing
+  it found a real gap (`reply_ticket`, fixed in `da9148c`).
+- **Verify:** read it next to the code pointers it gives.
+
+### `5d93b1c` docs: update architecture status and add team workflow guide
+
+- **What:** `docs/architecture.md` (real module status and file pointers),
+  `docs/team-workflow.md` (how the repo was built, how to continue).
+- **Why:** the architecture doc predated the code; the team needs a shared
+  way of working.
+- **Verify:** every file named in the step table exists.
+
+### `792aaa6` docs(repo): add the demo commit scope to CONTRIBUTING
+
+- **What:** `demo` added to the scope table.
+- **Why:** `cb6341d` used a scope that CONTRIBUTING did not list.
+- **Verify:** read the scope table in `CONTRIBUTING.md`.
+
+### `c17a6c2` ci: run CI on pushes to feature and fix branches
+
+- **What:** CI also runs on pushes to `feature/**` and `fix/**`.
+- **Why:** pushes to the integration branch got no feedback until a PR was
+  opened.
+- **Verify:** push a branch and check the Actions tab.
+
+## Phase 7: Backend review fixes
+
+A code reviewer read the whole backend and reported numbered findings
+(M1 to M6 and S1 to S8 in the commit bodies). The backend builder fixed
+them one finding (or one pair) per commit, each with a regression test, and
+the manager re-ran the tests and the red-team gate before merging. Every
+commit body starts with the finding number, so `git log --grep "Code review"`
+lists them all.
+
+### `207201f` fix(policy): reject non-finite and boolean numeric arguments
+
+- **What:** `finite_number()` in the policy engine and the same rules in
+  `handlers._as_number()`: booleans, NaN, ±Infinity and unparseable values
+  fail closed; amounts ≤ 0 denied. `ToolCallRequest` rejects NaN/Infinity
+  with 422, and the 422 handler no longer echoes the input.
+- **Why:** (M1/S6) every comparison with NaN is false, so `"NaN"` passed both
+  `max_amount` and `approval_over_amount`; Infinity as a row limit caused a 500.
+- **Verify:** `pytest -q tests/test_policy.py -k "finite or nan"`
+
+### `58803e2` fix(gateway): claim approvals atomically so each runs at most once
+
+- **What:** approve, deny and expiry first claim the approval with
+  `UPDATE ... WHERE status = 'pending'`; only the winner acts, others get
+  409. Internal state `approving` (shown as pending in the API). A failing
+  tool still ends the approval as approved with an error result.
+- **Why:** (M2) two approvers or a double click could issue the same refund
+  twice.
+- **Verify:** `pytest -q tests/test_approvals.py` (two threads and a
+  barrier).
+
+### `7556c0a` fix(gateway): taint by injection score and across an agent's recent calls
+
+- **What:** taint now comes from any audit entry of the agent with
+  `injection_score` ≥ the flag threshold (including approved calls), in the
+  same session or in any session within the new policy key
+  `taint.window_min` (default 30). Added to all policies and the contract.
+  The simulator does not evaluate taint.
+- **Why:** (M3/M4) a poisoned result inside an approved call never tainted
+  anything, and a hijacked agent could escape taint by changing its
+  self-chosen session id.
+- **Verify:** `pytest -q tests/test_injection.py -k taint`
+
+### `e6e91cb` fix(guards): scan dictionary keys in DLP and injection walkers
+
+- **What:** DLP and the injection scanner also read dictionary keys.
+- **Why:** (M5) an Aadhaar number used as a key, or an instruction in a
+  result's key, passed unseen.
+- **Verify:** `pytest -q tests/test_dlp.py tests/test_injection.py -k key`
+
+### `f0d5dca` fix(backend): refuse to start in prod with an open dashboard or demo keys
+
+- **What:** a settings validator: with `AGENTSHIELD_ENVIRONMENT=prod`,
+  `AGENTSHIELD_ADMIN_TOKEN` must be set and `AGENTSHIELD_SEED_DEMO_DATA`
+  must be false.
+- **Why:** (M6) nothing stopped a production gateway with an open dashboard
+  or agents whose keys are public in git.
+- **Verify:** `pytest -q tests/test_db.py -k prod`
+
+### `711c096` feat(gateway): add optional HMAC key to the audit hash chain
+
+- **What:** `AGENTSHIELD_AUDIT_HMAC_KEY` switches entry hashes to
+  HMAC-SHA256 (plain SHA-256 without it); `prod` warns when it is missing;
+  compose and `.env.example` pass it.
+- **Why:** (S1) with plain SHA-256 anyone with database write access can
+  change a row and recompute every later hash. Tail truncation still needs an
+  external anchor of `head_hash`.
+- **Verify:** `pytest -q tests/test_audit.py`
+
+### `c1a3bdd` fix(backend): keep the Slack webhook URL out of logs
+
+- **What:** `httpx`/`httpcore` loggers at WARNING; failed Slack posts log only
+  the exception type or HTTP status.
+- **Why:** (S2) the webhook URL is the credential and appeared in INFO logs
+  and tracebacks.
+- **Verify:** `pytest -q tests/test_injection.py -k slack`
+
+### `ac707b6` fix(policy): harden URL host parsing for only_domains
+
+- **What:** `url_host()` refuses backslashes, `user@`, percent-encoded hosts,
+  non-http(s) schemes and bad ports; hosts are lower-cased and
+  IDNA-encoded. The policy schema rejects non-domain `only_domains` entries
+  such as `""` and `"*"`.
+- **Why:** (S3) `https://evil.com\.docs.company.com/` was accepted as a
+  docs.company.com subdomain; parsers and browsers disagree on such URLs.
+- **Verify:** `pytest -q tests/test_policy.py -k "url or domains"`
+
+### `077d6ce` fix(gateway): redact DLP-detected values before writing the audit log
+
+- **What:** stored arguments replace every DLP finding with
+  `[REDACTED:<type>]` (recipients kept); stored result previews redact
+  secrets only, so the poisoned text stays readable in the replay.
+- **Why:** (S4) a blocked exfiltration stored the very customer data the
+  gateway had refused to send, in an append-only log.
+- **Verify:** `pytest -q tests/test_dlp.py -k redact`
+
+### `ae4c4e1` fix(gateway): re-check the active policy when an approval is executed
+
+- **What:** before running an approved call, `approve()` re-reads the
+  active policy; if the tool is no longer granted the approval is closed as
+  denied (audited, layer `policy`) and the approver gets 409.
+- **Why:** (S5) a policy tightened while a request waited (up to 30 minutes)
+  was silently overridden by a later approve.
+- **Verify:** `pytest -q tests/test_approvals.py -k rechecks`
+
+### `2a86731` fix(redteam): count wrongly blocked benign steps and report held attacks
+
+- **What:** a benign step blocked or flagged is always a false positive; new
+  per-configuration `held` % and per-case `effect_confirmed`; CLI table and
+  contract updated.
+- **Why:** (S8) attacks that only wait for a human looked identical to hard
+  blocks, and some false positives were not counted.
+- **Verify:** `pytest -q tests/test_redteam.py`;
+  `python -m redteam.runner --max-asr 0`
+
+### `cfcab08` refactor(gateway): split the pipeline into per-step helpers
+
+- **What:** `_pre_execution()` now calls `_breaker_step`, `_policy_step`,
+  `_dlp_step`, `_taint_check` and `_approval_step`; steps 6 to 8 are shared
+  by real and approved calls via `_execute`, `_result_guard` and `_record`.
+  One p95 helper (`core/stats.py`) and one `RECIPIENT_KEYS` constant.
+- **Why:** (S7) one long method mixed five layers and steps 6 to 8 were
+  duplicated. Behaviour unchanged: tests and red-team numbers identical.
+- **Verify:** `pytest -q`; `python -m redteam.runner --max-asr 0`
+
+### `585233c` fix(api): tidy request IDs, event polling and admin audit trail
+
+- **What:** `X-Request-ID` must match `^[A-Za-z0-9-]{1,64}$`;
+  `GET /v1/events?after_id>0` returns oldest first; agent registration is
+  audited as `admin.agent_register`; frozen calls show steps 3-5 as skip;
+  URL-safe base64 decoded; `auth.py` no longer promises a revoke endpoint;
+  contract notes on redaction and unverified `decided_by`.
+- **Why:** smaller review findings, each with a test in
+  `tests/test_api_tidy.py`.
+- **Verify:** `pytest -q tests/test_api_tidy.py`
+
+## Phase 8: Integration
+
+Follow-ups that connect the backend fixes to the demo, Docker and the
+dashboard, plus the gaps the writer found.
+
+### `da9148c` fix(tools): treat ticket replies as outbound communication
+
+- **What:** `reply_ticket` declares `external_comm` (description unchanged,
+  so pins stay valid). The demo's s-4812 reply is now held by taint and
+  approved by the script as the support lead. New attacks ATK-030 (bulk PII
+  in a tainted reply) and ATK-031 (two contacts in a tainted reply).
+- **Why:** found while writing the threat model and reproduced: a tainted
+  support-bot could reply to a ticket with 20 customers' contact details.
+- **Verify:** `pytest -q tests/test_injection.py -k reply`;
+  `python -m redteam.runner --max-asr 0` (31 attacks, Full ASR 0.0, held
+  16.1).
+
+### `3d779d5` fix(backend): read .env from the repo root as well as backend/
+
+- **What:** settings read `<repo>/.env`, then `backend/.env` (wins), with
+  real environment variables winning over both; absolute paths.
+- **Why:** a backend started from `backend/` silently ignored the root
+  `.env` that `.env.example` and the README describe.
+- **Verify:** `pytest -q tests/test_db.py -k env`
+
+### `1e5d8fc` build(docker): pass all gateway settings through docker-compose
+
+- **What:** every `Settings` field is forwarded with its default;
+  `.env.example` documents each one.
+- **Why:** layer toggles, thresholds and TTLs could not be set from `.env`
+  in Docker.
+- **Verify:** `docker compose config` shows every `AGENTSHIELD_*` variable.
+
+### `34c2cff` fix(frontend): drain event bursts with the oldest-first polling contract
+
+- **What:** the live-events hook keeps fetching while pages come back full
+  (at most 5 pages per tick).
+- **Why:** with oldest-first polling a burst (e.g. a red-team run) needed
+  several 3-second ticks to catch up.
+- **Verify:** `npm run lint; npm run build`; run the suite from the
+  dashboard and watch the Overview feed.
+
+### `d8ec7ac` feat(frontend): show attacks held for human approval in the ablation table
+
+- **What:** the Red-team page shows the new `held` % next to ASR ("–" for
+  older reports).
+- **Why:** held attacks are stopped by the approver, not by the automatic
+  layers; showing it keeps the evaluation honest.
+- **Verify:** open `/redteam`, press "Run suite now".
+
+## Phase 9: Documentation refresh
+
+Written after `d8ec7ac`; see `git log` for their hashes.
+
+- `docs: refresh README results, configuration and limitations`
+- `docs: update threat model after security review`
+- `docs: extend build log with review fix commits`: this update.
+- `docs: sync architecture and workflow guides with the code`
 
 When you add a commit, add a section here in the same style (or at least for
 every `feat` and `fix`), so the log stays the map of the history.

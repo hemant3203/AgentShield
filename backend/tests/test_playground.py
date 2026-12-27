@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
@@ -879,3 +880,28 @@ def test_layers_switched_off_on_the_server_are_named(tmp_path):
         # the playground's switches (server settings do not apply there).
         both = c.post("/v1/playground/call", json={**body, "layers": {"policy": False}}).json()
         assert both["summary"] == "Allowed with Policy engine switched off."
+
+
+def test_sandbox_logging_is_quiet_and_never_looks_like_a_real_alert(client, play, caplog):
+    caplog.set_level(logging.INFO)
+    read = {"message_id": "msg-771"}
+    play("support-bot", "read_email", read, "pg-log", dlp=False)
+    alerts = [r for r in caplog.records if r.getMessage().startswith("owner notification")]
+    assert alerts and all(r.levelno == logging.INFO for r in alerts)
+
+    caplog.clear()
+    play("support-bot", "read_email", read)  # real gateway: a real alert
+    alerts = [r for r in caplog.records if r.getMessage().startswith("owner notification")]
+    assert alerts and all(r.levelno == logging.WARNING for r in alerts)
+
+    # A rug pull is reported once per sandbox call, not again by the dry check.
+    client.post("/v1/dev/tools/get_service_status/tamper")
+    caplog.clear()
+    assert (
+        play(
+            "devops-agent", "get_service_status", {"service": "search"}, "pg-log2", dlp=False
+        ).layer
+        == "tool_pin"
+    )
+    changed = [r for r in caplog.records if "description changed since" in r.getMessage()]
+    assert len(changed) == 1

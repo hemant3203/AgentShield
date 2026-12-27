@@ -1,6 +1,9 @@
 """Owner notifications (flagged injections, frozen agents, approval requests).
 
-Every notification is logged at WARNING. If ``AGENTSHIELD_SLACK_WEBHOOK_URL``
+Every notification is logged at WARNING (INFO inside a throw-away gateway:
+the playground sandbox, red-team runs and unprotected demo runs alert nobody,
+and those lines carry ``isolated=True``, so they must not look like real
+alerts in the live log). If ``AGENTSHIELD_SLACK_WEBHOOK_URL``
 is set it is also posted to Slack from a background thread, so Slack latency
 never adds to a tool call's latency, and a Slack outage never fails a tool
 call: a security gateway must keep enforcing even when its alert channel is
@@ -9,13 +12,14 @@ down.
 
 from __future__ import annotations
 
+import logging
 import threading
 from collections import deque
 from typing import Any
 
 import httpx
 
-from app.core.logging import get_logger
+from app.core.logging import get_logger, isolated_ctx
 
 logger = get_logger(__name__)
 
@@ -33,7 +37,8 @@ class Notifier:
         """Record and dispatch one notification. Never raises."""
         record = {"event": event, "text": text, **fields}
         self.sent.append(record)
-        logger.warning("owner notification: %s", text, extra={"event": event, **fields})
+        level = logging.INFO if isolated_ctx.get() else logging.WARNING
+        logger.log(level, "owner notification: %s", text, extra={"event": event, **fields})
         if self.slack_webhook_url:
             threading.Thread(target=self._post_slack, args=(record,), daemon=True).start()
 

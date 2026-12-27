@@ -62,7 +62,7 @@ from app.core.logging import get_logger, isolated_ctx
 from app.db.models import Agent, ToolPin
 from app.db.queries import add_policy_version, latest_policy_version
 from app.gateway.guards.injection import extract_text
-from app.gateway.pins import check_pin
+from app.gateway.pins import pin_status
 from app.gateway.pipeline import Gateway
 from app.gateway.spotlight import TAG
 from app.isolated import IsolatedGateway, isolated_settings
@@ -339,7 +339,9 @@ def _would_be_before(
     if pre.needs_approval:
         return WouldBe(pre.approval_layer, "held")
     spec = all_on.registry.get(body.tool)
-    if spec is not None and not check_pin(iso_db, spec)[0]:
+    # pin_status, not check_pin: the real call that follows runs check_pin and
+    # logs the "description changed" warning; a dry look must not log it twice.
+    if spec is not None and pin_status(spec, iso_db.get(ToolPin, spec.name)) == "changed":
         return WouldBe("tool_pin", "blocked")
     return None
 

@@ -10,7 +10,10 @@ than built per call.
 
 Limits, because each session holds an in-memory database:
 
-* idle expiry: a session unused for ``idle_s`` (30 minutes) is closed;
+* idle expiry: a session unused for ``idle_s`` (30 minutes) is closed.
+  Sweeping is lazy (no background timer): idle sessions are closed the
+  next time any session is looked up, so memory stays bounded by the cap
+  even if nobody comes back;
 * a cap of ``max_sessions`` (20): opening one more closes the least
   recently used session first.
 

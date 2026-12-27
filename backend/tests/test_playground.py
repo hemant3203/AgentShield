@@ -806,3 +806,34 @@ def test_would_be_outcome_for_taint_follows_the_policy(client, play):
     out = play("support-bot", "send_email", send, "pg-deny", taint=False)
     assert out.status == "ok"
     assert (out.blocked_by_disabled_layer_would_be, out.would_be_outcome) == ("taint", "blocked")
+
+
+def test_flag_consequences_are_only_claimed_when_they_apply(client, play):
+    read = {"message_id": "msg-771"}
+    real = play("support-bot", "read_email", read)
+    assert "The owner was alerted. Its outgoing messages now need a person's OK" in (
+        real.explanations[6].plain
+    )
+    assert real.summary.endswith("its outgoing messages now need a person's OK.")
+
+    # Sandbox with taint off: no alert channel, and nothing gets restricted.
+    off = play("support-bot", "read_email", read, "pg-notaint", taint=False)
+    assert off.decision == "flagged"
+    plain = off.explanations[6].plain
+    assert "The owner would be alerted (not in this sandbox)." in plain
+    assert "Taint tracking is switched off, so its outgoing messages are not restricted." in plain
+    assert "was alerted" not in plain and "now need" not in plain
+    assert off.summary.endswith("the agent was warned.")
+
+    # Rule book with taint off: same honesty on the real gateway.
+    yaml_text = (
+        client.get("/v1/agents/support-bot/policy")
+        .json()["yaml"]
+        .replace("on_flagged_result: require_approval", 'on_flagged_result: "off"')
+    )
+    assert client.put("/v1/agents/support-bot/policy", json={"yaml": yaml_text}).status_code == 200
+    out = play("support-bot", "read_email", read)
+    assert "rule book turns taint off, so its outgoing messages are not restricted" in (
+        out.explanations[6].plain
+    )
+    assert "need a person" not in out.summary

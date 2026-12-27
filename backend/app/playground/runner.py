@@ -190,6 +190,7 @@ def _run_real(
         arguments=body.arguments,
         policy=gateway.active_policy(db, p.agent.id),
         isolated=False,
+        taint_enabled=gateway.settings.enable_taint,
     )
     return _respond(facts, response, isolated=False, would_be=None)
 
@@ -237,6 +238,7 @@ def _run_isolated(
         policy=policy,
         isolated=True,
         disabled_layers=p.disabled,
+        taint_enabled=settings.enable_taint,
     )
     return _respond(facts, response, isolated=True, would_be=would_be)
 

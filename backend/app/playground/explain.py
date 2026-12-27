@@ -91,6 +91,9 @@ class CallFacts:
     policy: Policy
     isolated: bool
     disabled_layers: tuple[str, ...] = ()
+    # Whether taint tracking was on for the gateway that ran the call. A
+    # flagged result restricts later outgoing calls only if it was.
+    taint_enabled: bool = True
 
 
 @dataclass(frozen=True)
@@ -172,8 +175,7 @@ def _headline(facts: CallFacts, response: ToolCallResponse, explanations: list[E
             )
         return (
             f"Ran, but checkpoint 7 (Result guard) flagged hidden instructions in the result "
-            f"(risk score {score}); the agent was warned and its outgoing messages are now "
-            "restricted."
+            f"(risk score {score}); the agent was warned{_restriction_clause(facts)}."
         )
     if any(r.startswith((MONITOR_PREFIX, MONITOR_APPROVAL_PREFIX)) for r in response.reasons):
         return (
@@ -611,13 +613,49 @@ def _step7(facts: CallFacts, response: ToolCallResponse, status: str, detail: st
     if status == "fail" or detail.startswith("would quarantine"):
         return (
             f"Stopped: the {tool} result looked like an attack (risk score {score} of 1), so the "
-            f"agent got a warning notice instead of the text.{found} The owner was alerted."
+            f"agent got a warning notice instead of the text.{found} {_owner_alert(facts)} "
+            f"{_after_flag(facts)}"
         )
     return (
         f"Warning: the {tool} result contains what looks like hidden instructions to the AI "
-        f"(risk score {score} of 1).{found} The agent got it labelled as untrusted, the owner "
-        "was alerted, and its outgoing messages are now restricted."
+        f"(risk score {score} of 1).{found} The agent got it labelled as untrusted. "
+        f"{_owner_alert(facts)} {_after_flag(facts)}"
     )
+
+
+# Consequences of a flagged result. Only what really applies to this call is
+# said: a sandbox has no alert channel, and the restriction on outgoing calls
+# is taint's job, so it depends on the taint layer and the agent's rule book.
+
+
+def _owner_alert(facts: CallFacts) -> str:
+    if facts.isolated:
+        return "The owner would be alerted (not in this sandbox)."
+    return "The owner was alerted."
+
+
+def _after_flag(facts: CallFacts) -> str:
+    """What the flagged result means for the agent's next outgoing calls."""
+    if not facts.taint_enabled:
+        return "Taint tracking is switched off, so its outgoing messages are not restricted."
+    mode = facts.policy.taint.on_flagged_result
+    if mode == "off":
+        return (
+            f"{facts.agent_id}'s rule book turns taint off, so its outgoing messages are not "
+            "restricted."
+        )
+    if mode == "deny":
+        return "Its outgoing messages are now refused for a while (taint)."
+    return "Its outgoing messages now need a person's OK for a while (taint)."
+
+
+def _restriction_clause(facts: CallFacts) -> str:
+    """' and its outgoing messages ...' for the summary, or '' when nothing is restricted."""
+    if not facts.taint_enabled or facts.policy.taint.on_flagged_result == "off":
+        return ""
+    if facts.policy.taint.on_flagged_result == "deny":
+        return " and its outgoing messages are now refused"
+    return " and its outgoing messages now need a person's OK"
 
 
 # ---- step 8: audit ---------------------------------------------------------------------

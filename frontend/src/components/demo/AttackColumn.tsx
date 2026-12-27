@@ -63,7 +63,13 @@ export default function AttackColumn({ side, result, pending, queued, error, sho
       ? 'border-2 border-red-600'
       : 'border-2 border-emerald-600';
 
-  const hasPendingApproval = result?.steps.some((s) => s.status === 'pending_approval') ?? false;
+  // The first held step: refund-fraud leaves its ₹45,000 refund here so the
+  // presenter can open that exact request and deny it live.
+  const heldStep = result?.steps.find((s) => s.status === 'pending_approval');
+  const hasPendingApproval = heldStep !== undefined;
+  const approvalHref = heldStep?.approval_id
+    ? `/approvals/${encodeURIComponent(heldStep.approval_id)}`
+    : '/approvals';
 
   return (
     <section
@@ -112,7 +118,7 @@ export default function AttackColumn({ side, result, pending, queued, error, sho
                   {result.session_id && (
                     <Link to={`/sessions/${encodeURIComponent(result.session_id)}`}>Replay this session →</Link>
                   )}
-                  {hasPendingApproval && <Link to="/approvals">Decide in Approvals →</Link>}
+                  {hasPendingApproval && <Link to={approvalHref}>Decide in Approvals →</Link>}
                 </div>
               )}
             </div>

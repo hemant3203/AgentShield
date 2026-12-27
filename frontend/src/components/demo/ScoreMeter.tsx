@@ -13,13 +13,17 @@ interface ScoreMeterProps {
   score: number;
   /** The backend flagged the text (decides the bar colour). */
   flagged: boolean;
+  /** Server thresholds from the scan response; defaults if the backend did not send them. */
+  thresholds?: { flag: number; quarantine: number };
 }
 
 function percent(value: number): string {
   return `${Math.round(Math.min(Math.max(value, 0), 1) * 1000) / 10}%`;
 }
 
-export default function ScoreMeter({ score, flagged }: ScoreMeterProps) {
+export default function ScoreMeter({ score, flagged, thresholds }: ScoreMeterProps) {
+  const flagAt = thresholds?.flag ?? INJECTION_FLAG_THRESHOLD;
+  const quarantineAt = thresholds?.quarantine ?? INJECTION_QUARANTINE_THRESHOLD;
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-1">
       <div className="flex items-baseline justify-between gap-2">
@@ -32,22 +36,22 @@ export default function ScoreMeter({ score, flagged }: ScoreMeterProps) {
         aria-valuemin={0}
         aria-valuemax={1}
         aria-valuenow={score}
-        aria-valuetext={`${formatScore(score)} of 1, flag threshold ${formatScore(INJECTION_FLAG_THRESHOLD)}`}
+        aria-valuetext={`${formatScore(score)} of 1, flag threshold ${formatScore(flagAt)}`}
         className="relative h-4 rounded-full bg-zinc-200"
       >
         <div
           className={`h-full rounded-full ${flagged ? 'bg-red-600' : 'bg-emerald-600'}`}
           style={{ width: percent(score) }}
         />
-        <Threshold at={INJECTION_FLAG_THRESHOLD} />
-        <Threshold at={INJECTION_QUARANTINE_THRESHOLD} />
+        <Threshold at={flagAt} />
+        <Threshold at={quarantineAt} />
       </div>
       {/* Labels under the ticks; the quarantine label is right-aligned so it stays inside the bar. */}
       <div className="relative h-4 text-[11px] text-zinc-600" aria-hidden="true">
-        <span className="absolute -translate-x-1/2" style={{ left: percent(INJECTION_FLAG_THRESHOLD) }}>
-          flag {formatScore(INJECTION_FLAG_THRESHOLD)}
+        <span className="absolute -translate-x-1/2" style={{ left: percent(flagAt) }}>
+          flag {formatScore(flagAt)}
         </span>
-        <span className="absolute right-0">quarantine {formatScore(INJECTION_QUARANTINE_THRESHOLD)}</span>
+        <span className="absolute right-0">quarantine {formatScore(quarantineAt)}</span>
       </div>
     </div>
   );

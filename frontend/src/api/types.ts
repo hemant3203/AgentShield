@@ -461,6 +461,8 @@ export interface DemoStep {
   injection_score: number | null;
   /** Hidden or suspicious text found in a flagged/quarantined result (max 300 chars). */
   evidence: string | null;
+  /** Approval id while this step is `pending_approval`, else null (absent from older backends). */
+  approval_id?: string | null;
 }
 
 /** Response of POST /v1/demo/scenarios/{id}/run. */
@@ -494,6 +496,8 @@ export interface DemoScanResult {
     signals: string[];
     /** Text that was hidden from a human reader, as plain strings. */
     revealed: string[];
+    /** The server's configured thresholds (absent from older backends). */
+    thresholds?: { flag: number; quarantine: number };
   };
   dlp: {
     /** Data type -> number of matches. Matched values are never returned. */

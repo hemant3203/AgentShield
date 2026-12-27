@@ -108,7 +108,7 @@ function ScanResult({ result }: { result: DemoScanResult }) {
   return (
     <div className="flex flex-col gap-4 border-t border-zinc-200 pt-4" aria-live="polite">
       <div className="flex flex-wrap items-center gap-4">
-        <ScoreMeter score={injection.score} flagged={injection.flagged} />
+        <ScoreMeter score={injection.score} flagged={injection.flagged} thresholds={injection.thresholds} />
         <span className="text-[15px]">
           {injection.quarantined ? (
             <Badge variant="solid">Quarantined</Badge>

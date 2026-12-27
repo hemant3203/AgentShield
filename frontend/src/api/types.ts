@@ -384,6 +384,12 @@ export interface AblationRow {
   utility: number;
   fpr: number;
   p95_ms: number;
+  /**
+   * % of attacks stopped only because they ended `pending_approval`, i.e.
+   * they rely on the approver saying no. Not part of `asr`. Absent in
+   * reports written before the field existed.
+   */
+  held?: number | null;
 }
 
 export interface ClassifierRow {

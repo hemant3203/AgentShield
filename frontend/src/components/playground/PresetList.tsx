@@ -13,6 +13,7 @@
  */
 import type { PlaygroundPreset } from '../../api/types';
 import { OWASP_LABELS } from '../../lib/labels';
+import { DECISION_WORDS } from '../../lib/playgroundExpected';
 import Badge from '../Badge';
 import Button from '../Button';
 
@@ -53,7 +54,11 @@ export default function PresetList({ presets, activeId, running, onRun, onLoad }
             </p>
             <p className="text-[12px] text-zinc-600">
               {preset.calls.length} {preset.calls.length === 1 ? 'call' : 'calls'}:{' '}
-              <span className="font-mono">{preset.calls.map((c) => c.tool).join(' → ')}</span>
+              <span className="font-mono">
+                {preset.calls
+                  .map((c) => (c.expected_decision ? `${c.tool} (${DECISION_WORDS[c.expected_decision]})` : c.tool))
+                  .join(' → ')}
+              </span>
             </p>
             <div className="mt-auto flex flex-wrap gap-2 pt-1">
               <Button

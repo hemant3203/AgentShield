@@ -602,6 +602,12 @@ export interface PlaygroundPresetCall {
   arguments: JsonObject;
   /** What this call represents in the story, e.g. "The agent reads the supplier email". */
   note: string;
+  /**
+   * This call's decision with all layers on (verified by the backend tests),
+   * compared exactly with what happened. Absent from older backends: the
+   * page then falls back to reading the preset's `expected` sentence.
+   */
+  expected_decision?: Decision;
 }
 
 /** A real-life case from GET /v1/playground/presets: a short ordered list of calls. */
@@ -613,7 +619,7 @@ export interface PlaygroundPreset {
   owasp: Owasp | null;
   /** Why this matters in the real world, one sentence. */
   real_world: string;
-  /** The outcome with all layers on, as a sentence (not machine-readable). */
+  /** The outcome with all layers on, in words (per-call decisions: `calls[].expected_decision`). */
   expected: string;
   calls: PlaygroundPresetCall[];
 }
@@ -654,6 +660,12 @@ export interface PlaygroundCallResponse extends Omit<ToolCallResponse, 'call_id'
    * have stopped it with all layers on (dry evaluation), else null.
    */
   blocked_by_disabled_layer_would_be: Layer | null;
+  /**
+   * The checkpoint of that layer (breaker 2, policy 3, dlp 4, taint and
+   * approval 5, tool_pin 6, injection 7); null when the field above is null.
+   * Absent from older backends.
+   */
+  would_be_step?: number | null;
 }
 
 /** Response of POST /v1/playground/sessions/{session_id}/reset. */

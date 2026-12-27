@@ -5,7 +5,8 @@
  *   badge and the response's one-sentence `summary`.
  * - Where it ran: the real gateway (with its audit entry) or the sandbox.
  * - When layers were off and the call went through, the callout "With
- *   <layer> on, this would have been blocked at checkpoint N", with a
+ *   <layer> on, this would have been blocked (or held, or flagged) at
+ *   checkpoint N" (N from the response's `would_be_step`), with a
  *   button to turn that layer back on and try again: the clearest proof
  *   of what each layer contributes.
  * - The tool's result as plain text. Results from outside content arrive
@@ -59,6 +60,8 @@ export default function ResultPanel({ response, layers, onTurnLayerOn, compact =
   const wouldBe = response.blocked_by_disabled_layer_would_be
     ? describeBlockingLayer(response.blocked_by_disabled_layer_would_be, layers)
     : null;
+  // The backend's checkpoint wins; the local map is only for older backends.
+  const wouldBeStep = response.would_be_step ?? wouldBe?.step ?? null;
   const resultText = typeof response.result === 'string' ? response.result : null;
   const wrapped = resultText?.includes(UNTRUSTED_MARKER) ?? false;
   const disabledLabels = layers.filter((l) => response.disabled_layers.includes(l.key)).map((l) => l.label);
@@ -91,8 +94,8 @@ export default function ResultPanel({ response, layers, onTurnLayerOn, compact =
       {wouldBe && (
         <div role="note" className="flex flex-col gap-2 rounded-md border-2 border-amber-500 bg-amber-50 px-3 py-2.5 text-amber-950">
           <p className="text-[15px] font-semibold">
-            With {wouldBe.label} on, this would have been blocked
-            {wouldBe.step !== null ? ` at checkpoint ${wouldBe.step}` : ''}.
+            With {wouldBe.label} on, this would have been {wouldBeVerb(response.blocked_by_disabled_layer_would_be)}
+            {wouldBeStep !== null ? ` at checkpoint ${wouldBeStep}` : ''}.
           </p>
           {onTurnLayerOn && wouldBe.switchKey && response.disabled_layers.includes(wouldBe.switchKey) && (
             <div>
@@ -141,6 +144,17 @@ export default function ResultPanel({ response, layers, onTurnLayerOn, compact =
   );
 }
 
+/**
+ * "Stopped" in the contract includes being held for a person (approval,
+ * taint) and a flagged result (injection), so the callout uses the verb
+ * that matches the layer instead of always saying "blocked".
+ */
+function wouldBeVerb(layer: PlaygroundCallResponse['blocked_by_disabled_layer_would_be']): string {
+  if (layer === 'approval' || layer === 'taint') return 'held for a person to approve';
+  if (layer === 'injection_rules' || layer === 'injection_classifier' || layer === 'llm_judge') return 'flagged';
+  return 'blocked';
+}
+
 function LinksRow({ response }: { response: PlaygroundCallResponse }) {
   const replay = !response.isolated && response.session_id ? response.session_id : null;
   const approval = response.approval_id;
@@ -152,8 +166,12 @@ function LinksRow({ response }: { response: PlaygroundCallResponse }) {
       {replay && <Link to={`/sessions/${encodeURIComponent(replay)}`}>Open in Session replay →</Link>}
       {approval &&
         (response.isolated ? (
-          // Sandbox approvals live in the throw-away gateway, not in the real queue.
-          <span className="font-normal text-zinc-600">Held in the sandbox: it does not appear in Approvals.</span>
+          // Contract §9: a sandbox approval_id exists only in the throw-away
+          // gateway. Linking to Approvals would open a request that is not there.
+          <span className="font-normal text-zinc-600">
+            Held in the sandbox copy: this request exists only there, so it does not appear in Approvals and nobody
+            can approve it.
+          </span>
         ) : (
           <Link to={`/approvals/${encodeURIComponent(approval)}`}>Decide in Approvals →</Link>
         ))}

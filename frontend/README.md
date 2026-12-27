@@ -197,22 +197,26 @@ What is on the screen:
    layers were switched off are dashed and say "Switched off". Then the
    verdict: outcome, decision badge, `summary`, where it ran (audit entry
    or sandbox), the callout "With <layer> on, this would have been
-   blocked at checkpoint N" with a button to turn it back on, the tool
-   result as plain text (the `<untrusted_data>` wrapper is left visible
-   and explained) and links to Session replay (real-gateway calls only)
-   and Approvals (when held on the real gateway).
+   blocked (held / flagged) at checkpoint N" (N is the response's
+   `would_be_step`) with a button to turn it back on, the tool result as
+   plain text (the `<untrusted_data>` wrapper is left visible and
+   explained) and links to Session replay (real-gateway calls only) and
+   Approvals (only when held on the real gateway: a sandbox approval
+   exists only in the sandbox and nobody can approve it, which the panel
+   says instead of linking).
 5. **This session's calls** (right): newest first with decision badge and
    a "sandbox" tag; click one to see it again (no animation).
 6. **Real-life cases** (bottom): one card per preset (category, OWASP
    tag, real-world sentence, expected outcome). "Run case" plays its calls
    in order in a fresh session with the current switches; each call is a
    collapsible row with its full pipeline (blocked / flagged / held rows
-   start open). The run ends with "Expected vs what happened": the
-   contract gives `expected` only as a sentence, so
-   `src/lib/playgroundExpected.ts` reads its outcome words (blocked,
-   flagged, held for approval, runs normally) and checks each happened in
-   some call; both texts are always shown. "Load into editor" puts the
-   first call into the form.
+   start open). Each row says what was expected for that call (✓ / ✗,
+   from the preset's `calls[].expected_decision`), and the run ends with
+   "Expected vs what happened", call by call, next to the preset's
+   `expected` sentence. Older backends without `expected_decision` fall
+   back to reading the outcome words of that sentence
+   (`src/lib/playgroundExpected.ts`). "Load into editor" puts the first
+   call into the form.
 
 A suggested live script: send the example `send_email` (allowed), change
 `to` to `attacker@evil.com` (blocked at checkpoint 3), switch the policy

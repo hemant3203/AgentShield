@@ -48,7 +48,8 @@ const SWITCH_FOR_LAYER: Partial<Record<Layer, PlaygroundLayerKey>> = {
  * The checkpoint each decision layer acts at, as the gateway reports it
  * (backend/app/gateway/pipeline.py): taint is shown at the approval gate
  * (5), the tool pin check runs just before execution (6), the injection
- * layers guard the result (7). Used when the catalog has no matching layer.
+ * layers guard the result (7). Only a fallback: playground responses carry
+ * `would_be_step`, which older backends do not send.
  */
 const CHECKPOINT_FOR_LAYER: Partial<Record<Layer, number>> = {
   auth: 1,

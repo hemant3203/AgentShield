@@ -8,18 +8,25 @@
  * work as elsewhere). Rows that did something interesting (blocked,
  * flagged, held) start open; plain "allowed" rows start closed.
  *
- * At the end: "Expected vs what happened", comparing the case's promise
- * with the decisions that actually came back (lib/playgroundExpected.ts),
- * with both texts shown so the audience can check the verdict themselves.
+ * Each row also says what was expected for that call (✓ / ✗) when the
+ * backend sends `expected_decision`. At the end: "Expected vs what
+ * happened" for the whole case (lib/playgroundExpected.ts: exact per call,
+ * or read from the `expected` sentence on older backends), with the
+ * sentence shown so the audience can check the verdict themselves.
  */
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import type { PlaygroundCheckpoint, PlaygroundLayer } from '../../api/types';
+import type { Decision, PlaygroundCheckpoint, PlaygroundLayer, PlaygroundPreset } from '../../api/types';
 import type { PresetCallResult, PresetRunState } from '../../hooks/usePresetRun';
 import { useStaggeredReveal } from '../../hooks/useStaggeredReveal';
 import { formatCall } from '../../lib/format';
 import { PIPELINE_STEPS } from '../../lib/pipeline';
-import { compareWithExpected, OUTCOME_LABELS, type OutcomeWord } from '../../lib/playgroundExpected';
+import {
+  type CallExpectation,
+  compareCase,
+  DECISION_WORDS,
+  type ExpectedComparison,
+} from '../../lib/playgroundExpected';
 import Button from '../Button';
 import DecisionBadge from '../DecisionBadge';
 import ErrorState from '../ErrorState';
@@ -33,8 +40,8 @@ const CALL_REVEAL_MS = 900;
 /** All checkpoints at once inside a case (the calls themselves are what animates). */
 const ALL_CHECKPOINTS = PIPELINE_STEPS.length;
 
-function listWords(words: OutcomeWord[]): string {
-  return words.map((w) => OUTCOME_LABELS[w]).join(', then ');
+function listWords(words: Decision[]): string {
+  return words.map((w) => DECISION_WORDS[w]).join(', then ');
 }
 
 interface PresetRunProps {
@@ -58,8 +65,8 @@ export default function PresetRun({ state, checkpoints, layers }: PresetRunProps
   const visible = results.slice(0, reveal.shown);
   const finished = !running && reveal.done;
   const failed = results.some((r) => r.error !== null);
-  const responses = results.flatMap((r) => (r.response ? [r.response] : []));
-  const comparison = compareWithExpected(preset.expected, responses);
+  const comparison = compareCase(preset, results);
+  const perCall = comparison.kind === 'per-call' ? comparison.calls : [];
 
   return (
     <section aria-label={`Run: ${preset.title}`} className="flex flex-col gap-3 border-t border-zinc-200 pt-4">
@@ -95,6 +102,7 @@ export default function PresetRun({ state, checkpoints, layers }: PresetRunProps
             key={`${state.runId}-${index}`}
             index={index}
             result={result}
+            expectation={perCall[index]}
             checkpoints={checkpoints}
             layers={layers}
           />
@@ -105,45 +113,7 @@ export default function PresetRun({ state, checkpoints, layers }: PresetRunProps
         <Spinner label={`Playing call ${Math.min(reveal.shown + 1, preset.calls.length)} of ${preset.calls.length}…`} showLabel />
       )}
 
-      {finished && (
-        <div
-          role="status"
-          className={`flex flex-col gap-1.5 rounded-lg border-2 px-4 py-3 ${
-            failed || comparison.verdict === 'unknown'
-              ? 'border-zinc-400'
-              : comparison.verdict === 'match'
-                ? 'border-emerald-600'
-                : 'border-amber-500'
-          }`}
-        >
-          <p className="text-[16px] font-bold">
-            {failed ? (
-              'The case stopped early: one call could not be sent.'
-            ) : comparison.verdict === 'match' ? (
-              <span className="text-emerald-700">✓ Expected vs what happened: match</span>
-            ) : comparison.verdict === 'differs' ? (
-              <span className="text-amber-800">! Expected vs what happened: differs</span>
-            ) : (
-              'Expected vs what happened: compare below'
-            )}
-          </p>
-          <p className="text-[13px]">
-            <b>Expected:</b> {preset.expected}
-          </p>
-          <p className="text-[13px]">
-            <b>What happened:</b> {comparison.happened.length > 0 ? listWords(comparison.happened) : 'no decision'}.
-            {comparison.verdict === 'differs' && comparison.missing.length > 0 && (
-              <> Nothing was {listWords(comparison.missing).replace(/, then /g, ' or ')}.</>
-            )}
-          </p>
-          {state.isolated && comparison.verdict === 'differs' && (
-            <p className="text-[12px] text-zinc-600">
-              The expected outcome assumes every protection is on. Some were off for this run, so a difference is
-              exactly what switching them off shows.
-            </p>
-          )}
-        </div>
-      )}
+      {finished && <CaseVerdict preset={preset} comparison={comparison} failed={failed} isolated={state.isolated} />}
     </section>
   );
 }
@@ -151,11 +121,13 @@ export default function PresetRun({ state, checkpoints, layers }: PresetRunProps
 interface CallRowProps {
   index: number;
   result: PresetCallResult;
+  /** Expected vs actual for this call, when the preset says what to expect. */
+  expectation?: CallExpectation;
   checkpoints: PlaygroundCheckpoint[];
   layers: PlaygroundLayer[];
 }
 
-function CallRow({ index, result, checkpoints, layers }: CallRowProps) {
+function CallRow({ index, result, expectation, checkpoints, layers }: CallRowProps) {
   const { call, response, error } = result;
   const [open, setOpen] = useState(() => error !== null || (response !== null && response.decision !== 'allowed'));
   const panelId = `pg-case-call-${index}`;
@@ -178,6 +150,11 @@ function CallRow({ index, result, checkpoints, layers }: CallRowProps) {
             {call.agent_id}: {formatCall(call.tool, call.arguments, 90)}
           </span>
         </span>
+        {expectation && (
+          <span className={`text-[12px] font-semibold ${expectation.match ? 'text-emerald-700' : 'text-red-700'}`}>
+            {expectation.match ? '✓' : '✗'} expected {DECISION_WORDS[expectation.expected]}
+          </span>
+        )}
         {response && <DecisionBadge decision={response.decision} />}
         {error && <span className="text-[12px] font-semibold">Not sent</span>}
         <span aria-hidden="true" className="text-zinc-500">
@@ -204,5 +181,69 @@ function CallRow({ index, result, checkpoints, layers }: CallRowProps) {
         </div>
       )}
     </li>
+  );
+}
+
+interface CaseVerdictProps {
+  preset: PlaygroundPreset;
+  comparison: ExpectedComparison;
+  /** A call could not be sent, so the case stopped early. */
+  failed: boolean;
+  /** The run used the sandbox. */
+  isolated: boolean;
+}
+
+/** The final "Expected vs what happened" box of a case run. */
+function CaseVerdict({ preset, comparison, failed, isolated }: CaseVerdictProps) {
+  const { verdict } = comparison;
+  const border =
+    failed || verdict === 'unknown' ? 'border-zinc-400' : verdict === 'match' ? 'border-emerald-600' : 'border-amber-500';
+
+  return (
+    <div role="status" className={`flex flex-col gap-1.5 rounded-lg border-2 px-4 py-3 ${border}`}>
+      <p className="text-[16px] font-bold">
+        {failed ? (
+          'The case stopped early: one call could not be sent.'
+        ) : verdict === 'match' ? (
+          <span className="text-emerald-700">✓ Expected vs what happened: match</span>
+        ) : verdict === 'differs' ? (
+          <span className="text-amber-800">! Expected vs what happened: differs</span>
+        ) : (
+          'Expected vs what happened: compare below'
+        )}
+      </p>
+      <p className="text-[13px]">
+        <b>Expected:</b> {preset.expected}
+      </p>
+
+      {comparison.kind === 'per-call' ? (
+        <ul className="flex flex-col gap-0.5 text-[13px]">
+          {comparison.calls.map((c) => (
+            <li key={c.index}>
+              <span aria-hidden="true" className={c.match ? 'text-emerald-700' : 'text-red-700'}>
+                {c.match ? '✓ ' : '✗ '}
+              </span>
+              <span className="sr-only">{c.match ? 'As expected: ' : 'Differs: '}</span>
+              Call {c.index + 1} ({preset.calls[c.index]?.tool ?? '?'}): expected <b>{DECISION_WORDS[c.expected]}</b>, got{' '}
+              <b>{c.actual ? DECISION_WORDS[c.actual] : 'no answer'}</b>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="text-[13px]">
+          <b>What happened:</b> {comparison.happened.length > 0 ? listWords(comparison.happened) : 'no decision'}.
+          {verdict === 'differs' && comparison.missing.length > 0 && (
+            <> Nothing was {listWords(comparison.missing).replace(/, then /g, ' or ')}.</>
+          )}
+        </p>
+      )}
+
+      {isolated && verdict === 'differs' && (
+        <p className="text-[12px] text-zinc-600">
+          The expected outcome assumes every protection is on. Some were off for this run, so a difference is exactly
+          what switching them off shows.
+        </p>
+      )}
+    </div>
   );
 }

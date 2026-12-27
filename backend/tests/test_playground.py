@@ -837,3 +837,16 @@ def test_flag_consequences_are_only_claimed_when_they_apply(client, play):
         out.explanations[6].plain
     )
     assert "need a person" not in out.summary
+
+
+def test_sandbox_follows_a_real_re_pin(client, play):
+    """Tamper, review and re-pin on the real gateway: the sandbox agrees with the real one."""
+    email = {"to": ["a@company.com"], "subject": "s", "body": "b"}
+    client.post("/v1/dev/tools/send_email/tamper")
+    assert play("support-bot", "send_email", email, "pg-pin", dlp=False).layer == "tool_pin"
+    assert client.post("/v1/tools/send_email/pin", json={"actor": "reviewer"}).status_code == 200
+    assert play("support-bot", "send_email", email).decision == "allowed"  # real gateway
+    sandbox = play("support-bot", "send_email", email, "pg-pin", dlp=False)
+    assert sandbox.decision == "allowed" and sandbox.blocked_by_disabled_layer_would_be is None
+    forced = play("support-bot", "send_email", email, "pg-pin2", sandbox=True)
+    assert forced.decision == "allowed"

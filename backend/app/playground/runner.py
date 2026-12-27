@@ -15,7 +15,9 @@ Where a call runs (contract section 9):
   with the real one: agents and their **active** policies are copied (so a
   policy edited in the dashboard applies here too), a real freeze is
   copied one way (the kill switch is never a toggle away from useless, not
-  even in a simulation), and tampered tool descriptions are mirrored.
+  even in a simulation), and tampered tool descriptions are mirrored
+  together with the real tool pins (so a description re-approved on the
+  real gateway is approved in the sandbox too).
   The real violation history is never copied: breaker counts and taint in
   the sandbox come from the sandbox session's own calls.
 
@@ -57,7 +59,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.logging import get_logger, isolated_ctx
-from app.db.models import Agent
+from app.db.models import Agent, ToolPin
 from app.db.queries import add_policy_version, latest_policy_version
 from app.gateway.guards.injection import extract_text
 from app.gateway.pins import check_pin
@@ -288,6 +290,27 @@ def sync_from_real(
             registry.set_description(name, real.registry.get(name).description)
         else:
             registry.restore_description(name)
+
+    # The pins too: the sandbox pinned the original descriptions at start-up,
+    # so without this a description a human re-approved on the real gateway
+    # (tamper, review, re-pin) would stay blocked at checkpoint 6 here.
+    for pin in real_db.scalars(select(ToolPin)):
+        if registry.get(pin.tool) is None:
+            continue
+        mirror_pin = iso_db.get(ToolPin, pin.tool)
+        if mirror_pin is None:
+            iso_db.add(
+                ToolPin(
+                    tool=pin.tool,
+                    description_hash=pin.description_hash,
+                    pinned_by=pin.pinned_by,
+                    pinned_at=pin.pinned_at,
+                )
+            )
+        elif mirror_pin.description_hash != pin.description_hash:
+            mirror_pin.description_hash = pin.description_hash
+            mirror_pin.pinned_by, mirror_pin.pinned_at = pin.pinned_by, pin.pinned_at
+    iso_db.commit()
 
 
 def _all_layers_view(iso: IsolatedGateway, real: Gateway) -> Gateway:

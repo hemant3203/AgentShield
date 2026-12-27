@@ -48,6 +48,12 @@ services:
     # reproduce); the dashboard polls and reconnects within seconds.
     # PYTHONFAULTHANDLER in the image logs the stack if it happens again.
     restart: unless-stopped
+    # Run uvicorn under a tiny init (tini) instead of as PID 1. Linux ignores
+    # default-action signals for a namespace's PID 1, so as PID 1 a fatal
+    # signal re-raised by the fault handler did not end the process; as a
+    # child it dies cleanly, the container exits and the restart policy
+    # brings it back. tini also forwards SIGTERM and reaps zombies.
+    init: true
     environment:
       AGENTSHIELD_ENVIRONMENT: ${AGENTSHIELD_ENVIRONMENT:-dev}
       AGENTSHIELD_LOG_JSON: "true"
